@@ -25,7 +25,7 @@
 import { q } from './db.mjs';
 import { Koios } from './koios.mjs';
 import { fromKoios, fromNode, diff, sortLines } from './canon.mjs';
-import { nodeTip, nodeUtxoByAddress } from './nodequery.mjs';
+import { nodeTip, nodeUtxoByAddresses } from './nodequery.mjs';
 
 // d.onlyA: lines in the database only; d.onlyB: lines on the other side only.
 // spent: the set of "<tx hash>#<index>" inputs of the later transactions.
@@ -82,9 +82,7 @@ export async function sourceCheck({ client, blocks, network, views, nodeViews = 
     if (node && nodeViews.includes(view)) {
       const all = (await q(client, blocks, 'wallet_addresses', { sa_id: { type: 'int', value: s.sa_id } })).map((x) => x.address);
       const addrs = all.filter((a) => !isPointerAddress(a));
-      const merged = {};
-      for (const a of addrs) Object.assign(merged, nodeUtxoByAddress(node, a));
-      const nLines = fromNode(merged);
+      const nLines = fromNode(nodeUtxoByAddresses(node, addrs));
       const dbNodeLines = sortLines(dbRows.filter((x) => !isPointerAddress(x.address)).map((x) => x.line));
       const dn = diff(dbNodeLines, nLines);
       const eq = dn.onlyA.length === 0 && dn.onlyB.length === 0;
