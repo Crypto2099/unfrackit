@@ -25,21 +25,24 @@ export const ADDRESSES_PER_QUERY = 200;
 
 const SHELLEY = /^addr(_test)?1[0-9a-z]+$/;
 
-export function nodeTip({ container, magic, socket }) {
+export function nodeTip({ container, magic, socket }, run = runDocker) {
   const args = ['exec', container, 'cardano-cli', 'query', 'tip', '--socket-path', socket, ...networkArgs(magic)];
-  return JSON.parse(execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 1 << 20 }));
+  return JSON.parse(run(args));
 }
 
 // The UTxO at every address in `addresses`, as one object keyed
 // "<tx hash>#<index>" (cardano-cli's --output-json shape). `run` takes the
 // docker arguments and returns the command's output; tests replace it.
-export function nodeUtxoByAddresses({ container, magic, socket }, addresses, run = runDocker) {
+// `onBatch` is called after each query with the count of addresses answered so
+// far, for the source check's progress lines.
+export function nodeUtxoByAddresses({ container, magic, socket }, addresses, run = runDocker, onBatch = () => {}) {
   for (const a of addresses) if (!SHELLEY.test(a)) throw new Error(`not a Shelley address: ${a}`);
   const merged = {};
   for (let i = 0; i < addresses.length; i += ADDRESSES_PER_QUERY) {
     const flags = addresses.slice(i, i + ADDRESSES_PER_QUERY).flatMap((a) => ['--address', a]);
     const args = ['exec', container, 'cardano-cli', 'query', 'utxo', ...flags, '--socket-path', socket, '--output-json', ...networkArgs(magic)];
     Object.assign(merged, JSON.parse(run(args)));
+    onBatch(Math.min(i + ADDRESSES_PER_QUERY, addresses.length));
   }
   return merged;
 }
