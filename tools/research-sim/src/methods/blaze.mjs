@@ -151,7 +151,10 @@
 // unbalanced; the kit's checks say which (library.unpriced names the parts).
 // When the transaction then carries more vkey witnesses than the library
 // priced (the count it keeps, requiredWitnesses and additionalSigners, read
-// after complete()), library.unpriced names the observed ones.
+// after complete()), library.unpriced names the observed ones, among them the
+// witnesses of the needed wallet keys none of the arm's inputs and collateral
+// inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which the library
+// is told no more than of the observed ones.
 // Not replayable (blazeRefusal): body field 6, as for every adapter
 // (kit/replay.mjs replayRefusal); a Byron address on a fixed input, from which
 // addInput reads a payment credential (:619-622); body field 15, which
@@ -174,7 +177,7 @@ import { Blaze, Core } from '@blaze-cardano/sdk';
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
 import { blake2b256 } from '../history/blake2b.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { need } from '../kit/params.mjs';
@@ -563,6 +566,7 @@ export async function buildBlaze(T, state, intent, params, opts, { name = 'blaze
   // other vkey witnesses as observed.
   const keys = replayWitnessKeys(f, { inputs, collateral: collateral ? [collateral] : [] });
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = f ? neededKeysBeyondInputs(f, { inputs, collateral: collateral ? [collateral] : [] }) : [];
   const vkeys = [...syntheticVkeys(T, keys.size), ...others].map((x) => Core.VkeyWitness.fromCbor(hexOf(x)));
   const ws = tx.witnessSet();
   const set = Core.CborSet.fromCore([], Core.VkeyWitness.fromCore);
@@ -577,7 +581,7 @@ export async function buildBlaze(T, state, intent, params, opts, { name = 'blaze
   // The keys the library priced a placeholder witness for (TxBuilder.ts:
   // 1435-1458), read from its own count after complete().
   const priced = b.requiredWitnesses.size + b.additionalSigners;
-  const observedUnpriced = others.length > 0 && vkeys.length > priced;
+  const observedUnpriced = others.length + beyond.length > 0 && vkeys.length > priced;
   return {
     ok: true,
     kind: 'single',

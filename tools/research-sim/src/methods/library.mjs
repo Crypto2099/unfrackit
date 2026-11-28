@@ -41,7 +41,7 @@
 import { spendable } from '../state/state.mjs';
 import { CLASSES } from '../kit/check.mjs';
 import { unspentOutputParts } from '../kit/inspect.mjs';
-import { fixedWitnessKeys } from '../kit/replay.mjs';
+import { fixedWitnessKeys, neededWalletKeys } from '../kit/replay.mjs';
 
 export const inputOrder = (state) => spendable(state);
 
@@ -63,15 +63,16 @@ export function recordsOf(state, refs) {
 // balance, the percentage, a witness for its key). One neither the state nor
 // the intent holds is an error of the adapter's reading. A fixed input at a
 // key address carries a witness for that key only when the wallet signs it
-// (a held input, which the replay's synthetic witnesses cover) or the
-// intent's observed witnesses hold one; otherwise it is a collateral failure
+// (a held input, or an input at one of the intent's needed wallet keys,
+// which the replay's synthetic witnesses cover) or the intent's observed
+// witnesses hold one; otherwise it is a collateral failure
 // of the library, since no witness of ours or the observed transaction's can
 // sign it. Returns { ok: true, utxos } or { ok: false, class, detail }. A
 // fixed record has `fixedInput: true`, so replayWitnessKeys counts no second
 // witness for a key the input already needs.
 export function libraryCollateral(state, intent, refs, name) {
   const fixed = intent.fixed ? new Map(intent.fixed.inputs.map((x) => [x.ref, x])) : new Map();
-  const signed = intent.fixed ? fixedWitnessKeys(intent.fixed) : new Set();
+  const signed = intent.fixed ? new Set([...fixedWitnessKeys(intent.fixed), ...neededWalletKeys(intent.fixed)]) : new Set();
   const utxos = [];
   for (const ref of refs) {
     const u = state.utxos.get(ref);

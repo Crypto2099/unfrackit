@@ -135,6 +135,10 @@
 // witnesses. The wallet prices one 139-byte witness per input; library.unpriced
 // names the observed vkey witnesses when the transaction carries more vkey
 // witnesses than inputs.
+// The witnesses of the needed wallet keys none of the arm's inputs and
+// collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which
+// the library is told no more than of the observed ones, are named with
+// them.
 //
 // The wallet's outcomes to failure classes (setting unclassified 'other' for
 // the rest):
@@ -166,7 +170,7 @@ import { fileURLToPath } from 'node:url';
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, replayWitnessKeys, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, replayWitnessKeys, neededKeysBeyondInputs, syntheticVkeys } from '../kit/replay.mjs';
 import { blake2b256 } from '../history/blake2b.mjs';
 import { decodeOutputBytes } from '../history/output.mjs';
 import { assetMap, mergeAssets } from '../history/value.mjs';
@@ -553,6 +557,7 @@ export function buildAdaLite(T, state, intent, params, opts, { name = 'adalite-l
   let tx;
   let keys;
   let others;
+  let beyond;
   try {
     const aux = L.A.ShelleyTxAux({
       inputs: plan.inputs,
@@ -569,6 +574,7 @@ export function buildAdaLite(T, state, intent, params, opts, { name = 'adalite-l
     const records = recordsOf(state, refs);
     keys = replayWitnessKeys(f, { inputs: records });
     others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+    beyond = f ? neededKeysBeyondInputs(f, { inputs: records }) : [];
     const shelley = [...syntheticVkeys(T, keys.size), ...others].map((w) => {
       const [vkey, sig] = decode(w).items;
       return { publicKey: Buffer.from(asBytes(vkey, 'vkey')), signature: Buffer.from(asBytes(sig, 'signature')) };
@@ -593,7 +599,7 @@ export function buildAdaLite(T, state, intent, params, opts, { name = 'adalite-l
   // The wallet prices one witness per input, certificate and withdrawal of
   // its plan (estimateTxSize.ts:77-78); its plan has neither of the last two.
   const priced = plan.inputs.length + plan.certificates.length + plan.withdrawals.length;
-  const unpriced = others.length > 0 && keys.size + others.length > priced ? [...after.unpriced, 'observed vkey witnesses'] : after.unpriced;
+  const unpriced = others.length + beyond.length > 0 && keys.size + others.length > priced ? [...after.unpriced, 'observed vkey witnesses'] : after.unpriced;
   return {
     ok: true,
     kind: 'single',

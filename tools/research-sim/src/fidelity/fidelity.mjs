@@ -30,9 +30,11 @@
 //   the observed wallet output that received the inflow carries it;
 // - witnesses: the kit's (kit/replay.mjs replayWitnessKeys), one synthetic
 //   vkey witness per distinct key among the payment keys of the wallet inputs
-//   and the held wallet inputs and the required signers with no fixed
-//   witness, and every other witness as observed, a bootstrap witness of a
-//   non-wallet Byron input among them as its own bytes;
+//   and the held wallet inputs, the needed wallet keys and the required
+//   signers with no fixed witness, and every other witness as observed, a
+//   bootstrap witness of a non-wallet Byron input among them as its own
+//   bytes; a wallet witness of a key none of these needs (the observed
+//   collateral's, one signed for no ledger reason) is not written;
 // - no collateral, since a spend that runs no script needs none.
 // The wallet's UTxO set is followed through the history file's events as the
 // chain had it, and must end at the file's end count (stateCheck).
@@ -52,13 +54,15 @@
 // which the history file keeps) and the bytes the history reader's ledger
 // view drops added back (repeated inputs, reference inputs and vkey
 // witnesses, and fields present and empty, which no part holds: the
-// intent's observed droppedBytes), which separates the replay's rules on
-// leftovers, on the ledger's view and on Conway's form from the kit's
-// encodings, and the traits of the spends outside 2% and of those more than
+// intent's observed droppedBytes) and the wallet witnesses the rebuild does
+// not write written back, which separates the replay's rules on leftovers,
+// on the ledger's view, on Conway's form and on the wallet's witnesses from
+// the kit's encodings, and the traits of the spends outside 2% and of those more than
 // 1% away. Two kinds of removal make the rebuild smaller than the observed
 // transaction: the ledger's view (trait ledgerViewDropped) and the rewriting
 // into Conway's form (trait conwayFormRewritten). Both count against the main
-// comparison and neither against the kept one. The trait witnessDifference
+// comparison and neither against the kept one, and so do the wallet
+// witnesses the rebuild does not write (a negative witnessDifference). The trait witnessDifference
 // is the kit's vkey witnesses less the wallet's on the wire, a repeated one
 // counted each time it appears. The trait collateralFields marks a
 // spend whose observed transaction carries a collateral input, a collateral
@@ -75,7 +79,9 @@ import { readHistory } from '../state/history.mjs';
 import { utxoFromCbor, addressTextOf } from '../state/utxo.mjs';
 import { decodeOutputBytes } from '../history/output.mjs';
 import { sortAssets } from '../history/value.mjs';
-import { assembleReplayOnce, replayedIntent, conwayForm, emptyAuxiliaryData } from '../kit/replay.mjs';
+import { assembleReplayOnce, replayedIntent, conwayForm, emptyAuxiliaryData, replayWitnessKeys } from '../kit/replay.mjs';
+import { decodeTx, vkeyWitnesses } from '../history/tx.mjs';
+import { headSize } from '../history/cbor.mjs';
 import { leastSelfCoveringFee } from '../kit/assemble.mjs';
 import { inspectTx } from '../kit/inspect.mjs';
 import { minFee } from '../kit/fee.mjs';
@@ -135,6 +141,31 @@ export function rebuildParts(intent, { keepLeftovers = false } = {}) {
 const droppedOf = (o) => o.droppedBytes || 0;
 const wireWitnessesOf = (o) => (o.wireWalletWitnesses === undefined ? o.walletWitnesses.length : o.wireWalletWitnesses);
 
+// The observed wallet vkey witnesses the rebuild writes no witness for (its
+// keys are kit/replay.mjs replayWitnessKeys over the observed wallet
+// inputs): those of keys no arm needs, the observed collateral's in a spend
+// that runs no script or one signed for no ledger reason (history/
+// intent.mjs). The kept comparison writes them back, so that it carries the
+// wallet witnesses the observed transaction carried, as it did when the
+// history reader kept such a witness as a fixed part. Their bytes, hex.
+function walletWitnessesLeftOut(intent, parts) {
+  const keys = replayWitnessKeys(parts.intent.fixed, { inputs: parts.inputs });
+  return (intent.observed.walletWitnesses || []).filter((w) => !keys.has(w.keyHash)).map((w) => w.cbor);
+}
+
+// The bytes `back` adds to a transaction's witness set: each witness, and
+// the growth of the vkey list's head, or a new key 0 (its key, tag 258 and
+// head) and the growth of the map's head when the set held none.
+function witnessesBackBytes(bytes, back) {
+  if (!back.length) return 0;
+  const d = decodeTx(Buffer.from(bytes, 'hex'));
+  const n = d.wits.fields.has(0) ? vkeyWitnesses(d).length : 0;
+  const items = back.reduce((s, h) => s + h.length / 2, 0);
+  if (n) return items + headSize(n + back.length) - headSize(n);
+  const entries = d.wits.order.length;
+  return items + 1 + 3 + headSize(back.length) + headSize(entries + 1) - headSize(entries);
+}
+
 // One spend rebuilt and compared. Throws Apart, or the kit's error, when the
 // kit cannot assemble it. { within, relative, bytes, kept: { within,
 // relative, bytes }, traits }, `kept` the same comparison with the leftovers
@@ -144,11 +175,13 @@ export function rebuildSpend(T, intent) {
   const o = intent.observed;
   const P = { minFeeA: o.minFeeA, minFeeB: o.minFeeB };
   const observed = minFee(P, o.size);
-  // `extra` bytes are counted in the rebuilt size and its fee.
-  const once = (parts, extra = 0) => {
+  // `extra` bytes are counted in the rebuilt size and its fee, and so are
+  // the vkey witnesses `back` (their bytes, hex) written into the rebuilt
+  // witness set beside its own.
+  const once = (parts, extra = 0, back = []) => {
     const at = (fee) => {
       const a = assembleReplayOnce(T, { intent: parts.intent, inputs: parts.inputs, change: parts.change, collateral: null, fee });
-      const size = inspectTx(a.bytes).size + extra;
+      const size = inspectTx(a.bytes).size + extra + witnessesBackBytes(a.bytes, back);
       return { ok: true, fee, size, k: a.k, need: minFee(P, size) };
     };
     const r = leastSelfCoveringFee(at, minFee(P, 0));
@@ -158,7 +191,9 @@ export function rebuildSpend(T, intent) {
   const dropped = droppedOf(o);
   const parts = rebuildParts(intent);
   const r = once(parts);
-  const kept = replayedIntent(intent) === intent && !dropped ? r : once(rebuildParts(intent, { keepLeftovers: true }), dropped);
+  const keptParts = rebuildParts(intent, { keepLeftovers: true });
+  const back = walletWitnessesLeftOut(intent, keptParts);
+  const kept = replayedIntent(intent) === intent && !dropped && !back.length ? r : once(keptParts, dropped, back);
   const f = intent.fixed;
   return {
     within: r.within,

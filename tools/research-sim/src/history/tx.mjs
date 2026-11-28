@@ -372,6 +372,80 @@ export function redeemerTargets(tx) {
   };
 }
 
+// The key hashes (hex) the ledger needs a vkey witness for apart from the
+// transaction's spending and collateral inputs, as a Set: the required
+// signers (body field 14), the key-hash reward accounts of the withdrawals,
+// each certificate's key witness, a pool registration's owners and the key
+// voters. In Conway (IntersectMBO/cardano-ledger at
+// 391db20866113f08bc6317cb5c341304365986c6, eras/conway/impl/src/Cardano/
+// Ledger/Conway/UTxO.hs getConwayWitsVKeyNeeded, over eras/shelley/impl/src/
+// Cardano/Ledger/Shelley/UTxO.hs getShelleyWitsVKeyNeededNoGov):
+//   withdrawals   a reward account whose header's bit 4 is 0, a key hash
+//                 (conway.cddl reward_account; the address header 111x)
+//   certificates  (Conway/TxCert.hs getVKeyWitnessConwayTxCert, Shelley/
+//                 TxCert.hs getVKeyWitnessShelleyTxCert, conway.cddl
+//                 certificate): the stake credential of kinds 1, 2 and 7 to
+//                 13, never of kind 0 (a registration without a deposit
+//                 needs no witness); the pool's key of a registration (3)
+//                 and a retirement (4), and a registration's owners; the
+//                 committee cold credential of kinds 14 and 15; the DRep
+//                 credential of kinds 16 to 18; each only when it is a key
+//                 hash ([0, addr_keyhash])
+//   voters        a committee hot key (0), a DRep key (2) and a pool (4)
+// Proposals need none. A node that is not of the shape the CDDL gives adds
+// nothing.
+export function keysNeededBesideInputs(tx) {
+  const out = new Set();
+  const keyOf = (n) => (n && n.mt === 2 && n.value.length === 28 ? n.value.toString('hex') : null);
+  const add = (h) => {
+    if (h) out.add(h);
+  };
+  const credential = (n) => (n && n.mt === 4 && n.items.length === 2 && n.items[0].mt === 0 && n.items[0].value === 0n ? keyOf(n.items[1]) : null);
+  for (const h of requiredSigners(tx)) out.add(h);
+  for (const w of withdrawals(tx)) if (w.account.length === 58 && (parseInt(w.account.slice(0, 2), 16) & 0x10) === 0) out.add(w.account.slice(2));
+  for (const c of certificates(tx)) {
+    const at = (i) => c.items[i];
+    if ([1, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].includes(c.type)) add(credential(at(1)));
+    else if (c.type === 3) {
+      add(keyOf(at(1)));
+      const owners = at(7);
+      if (owners && ((owners.mt === 6 && owners.tag === 258n) || owners.mt === 4)) for (const o of setItems(owners)) add(keyOf(o));
+    } else if (c.type === 4) add(keyOf(at(1)));
+  }
+  for (const v of voters(tx)) if ([0, 2, 4].includes(v.kind) && v.hash.length === 56) out.add(v.hash);
+  return out;
+}
+
+// The key hashes (hex) of every script_pubkey ([0, addr_keyhash]) in a native
+// script's bytes (conway.cddl native_script: script_all [1, [* script]],
+// script_any [2, [* script]], script_n_of_k [3, n, [* script]], and the two
+// time locks, 4 and 5), as a Set. The walk keeps its own stack, so a script
+// nested as deep as a transaction allows is read at Node's default stack
+// size; a node of another shape adds nothing.
+export function nativeScriptKeys(bytes) {
+  const out = new Set();
+  const todo = [decode(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'hex'))];
+  while (todo.length) {
+    const n = todo.pop();
+    if (!n || n.mt !== 4 || !n.items.length || n.items[0].mt !== 0) continue;
+    const kind = n.items[0].value;
+    if (kind === 0n) {
+      const k = n.items[1];
+      if (k && k.mt === 2 && k.value.length === 28) out.add(k.value.toString('hex'));
+    } else if (kind === 1n || kind === 2n || kind === 3n) {
+      const list = n.items[kind === 3n ? 2 : 1];
+      if (list && list.mt === 4) for (const x of list.items) todo.push(x);
+    }
+  }
+  return out;
+}
+
+// The native scripts of the witness set (key 1), each as its bytes.
+export function witnessNativeScripts(tx) {
+  if (!tx.wits.fields.has(1)) return [];
+  return setItems(tx.wits.fields.get(1).node).map((n) => raw(tx.buf, n));
+}
+
 export const hasField = (tx, k) => tx.body.fields.has(k);
 export const intOf = asInt;
 export { decodeAt };

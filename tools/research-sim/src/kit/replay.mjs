@@ -15,7 +15,10 @@
 //
 // The module also holds the replay helpers every adapter shares: an intent's
 // list items (listItems), its required signers (requiredSigners), the keys of
-// its fixed vkey witnesses (fixedWitnessKeys), the wallet keys a replayed
+// its fixed vkey witnesses (fixedWitnessKeys), its needed wallet keys
+// (neededWalletKeys) and those none of an arm's inputs pays
+// (neededKeysBeyondInputs), the keys of its fixed inputs (fixedInputKeys),
+// the wallet keys a replayed
 // transaction is witnessed for (replayWitnessKeys), the scripts it holds
 // (intentScripts) and a redeemer's target as a key (redeemerKey, targetKey);
 // and the comparison the engine makes of every built transaction's redeemers
@@ -49,9 +52,10 @@
 //
 // Witness set:
 //   0   synthetic vkey witnesses, one per distinct payment key among the wallet
-//       inputs, the wallet's held fixed inputs and the collateral input, and
-//       one per required signer (body field 14) the intent's fixed witnesses
-//       hold no witness for (replayWitnessKeys)
+//       inputs, the wallet's held fixed inputs, the collateral input and the
+//       intent's needed wallet keys, and one per required signer (body field
+//       14) the intent's fixed witnesses hold no witness for
+//       (replayWitnessKeys)
 //       (state/utxo.mjs: real public keys from fixed seeds and fixed
 //       signatures, 101 bytes each as real ones, the treatment's
 //       build.mjs makeWitnessSet), then the intent's other vkey witnesses as
@@ -190,25 +194,65 @@ export function fixedWitnessKeys(fixed) {
   }));
 }
 
+// The wallet's payment keys the observed transaction needed a witness for
+// whatever its wallet inputs (history/intent.mjs), which every arm
+// witnesses: an array of key hashes (hex), empty for an intent with none.
+export const neededWalletKeys = (fixed) => (fixed && fixed.neededWalletKeys) || [];
+
 // The wallet's payment keys a replayed transaction carries a synthetic vkey
 // witness for, the count every replay assembles with: the credentials of the
 // wallet inputs, the wallet keys of the held fixed inputs, the credentials of
-// the collateral inputs, and the required signers (body field 14) the
-// intent's fixed witnesses hold no witness for. The history reader keeps as
-// fixed only the witnesses of keys other than those of the wallet inputs the
-// observed transaction spent (history/intent.mjs), so a required signer
-// without one was signed by a wallet key, and the ledger needs its witness
-// whichever inputs the arm chooses (kit/check.mjs, witnesses). The caller
-// names the collateral inputs (the UTxO the engine set aside, or the
-// collateral a library chose itself); a collateral that is one of the
-// intent's fixed inputs (`fixedInput`) adds none, its key being the input's.
-// A Set of key hashes (hex).
+// the collateral inputs, the intent's needed wallet keys, and the required
+// signers (body field 14) the intent's fixed witnesses hold no witness for.
+// The history reader keeps no witness by a wallet payment key as a fixed
+// part (history/intent.mjs), so none of these keys has a fixed witness: the
+// transaction carries one witness for each, and the ledger needs each one
+// (kit/check.mjs, witnesses). A required signer without a fixed witness was
+// signed by a wallet key, and the ledger needs its witness whichever inputs
+// the arm chooses. The caller names the collateral inputs (the UTxO the
+// engine set aside, or the collateral a library chose itself); a collateral
+// that is one of the intent's fixed inputs (`fixedInput`) adds none, its key
+// being the input's. A Set of key hashes (hex).
 export function replayWitnessKeys(fixed, { inputs, collateral = [] }) {
   const keys = new Set(inputs.map((u) => u.cred));
   if (fixed) for (const x of fixed.inputs) if (x.walletKey) keys.add(x.walletKey);
   for (const u of collateral) if (!u.fixedInput) keys.add(u.cred);
+  for (const h of neededWalletKeys(fixed)) keys.add(h);
   const signed = fixedWitnessKeys(fixed);
   for (const h of requiredSigners(fixed)) if (!signed.has(h)) keys.add(h);
+  return keys;
+}
+
+// The intent's needed wallet keys that none of the arm's inputs and
+// collateral inputs pays: those an arm's transaction carries a witness for
+// because of the fixed parts alone. They are, for a library, the same kind of
+// part as the intent's other vkey witnesses (a library counts one only where
+// it reads the part that needs it: a required signer, a withdrawal's or
+// certificate's credential, a voter, a native script, a fixed input): an
+// adapter that tells its library of those tells it of these, and an adapter
+// whose library is told of neither names both, as the observed vkey
+// witnesses, among the parts the library did not price when the transaction
+// carries more vkey witnesses than the library priced. `inputs` and
+// `collateral` are the arm's records ({ cred }). An array of key hashes
+// (hex), in the intent's order.
+export function neededKeysBeyondInputs(fixed, { inputs = [], collateral = [] } = {}) {
+  const needed = neededWalletKeys(fixed);
+  if (!needed.length) return [];
+  const covered = new Set([...inputs, ...collateral].map((u) => u.cred));
+  return needed.filter((h) => !covered.has(h));
+}
+
+// The payment keys of the intent's fixed inputs, as a Set of key hashes
+// (hex): a held wallet input's wallet key, and the key of every other fixed
+// input at a key address.
+export function fixedInputKeys(fixed) {
+  const keys = new Set();
+  if (!fixed) return keys;
+  for (const x of fixed.inputs) {
+    if (x.walletKey) keys.add(x.walletKey);
+    const p = unspentOutputParts(x.cbor);
+    if (p.addr.paymentKind === 'key') keys.add(p.addr.payment);
+  }
   return keys;
 }
 

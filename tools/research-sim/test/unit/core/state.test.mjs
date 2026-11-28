@@ -122,7 +122,7 @@ const PARAMS = paramsFromRow('preprod', { epoch_no: 300, protocol_major: 10, min
 
 const LKB_A1 = { address: addressTextOf(A1), txId: 1, index: 10 };
 
-function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId = false, latestKeyBase = LKB_A1, franken = [], withdrawal = '3000000' } = {}) {
+function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId = false, latestKeyBase = LKB_A1, franken = [], withdrawal = '3000000', format = HISTORY_FORMAT } = {}) {
   const r = (txid, i, address, coin, assets = [], origin = 'initial', held = null, txId = 1) => {
     const u = utxoFromCbor(rec(txid, i, address, coin, assets), { origin });
     const h = held !== null ? held : franken.includes(u.cred) ? 'franken' : null;
@@ -138,7 +138,7 @@ function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId 
     classes: {}, derived: { poolDeposits: '500000000' }
   };
   const lines = [
-    { kind: 'header', format: HISTORY_FORMAT, network: 'preprod', wallet: 42, frame: 'recent', split, window: null, snapshot: { block: 1, tx: 1 }, params: PARAMS, franken, arrival: [{ policy: POL, name: '4e4654', tx: T1, txId: 17, flagged: false }], ...(latestKeyBase === 'omit' ? {} : { latestKeyBase }), settings: {}, source: { bytes: 'tx_cbor' } },
+    { kind: 'header', format, network: 'preprod', wallet: 42, frame: 'recent', split, window: null, snapshot: { block: 1, tx: 1 }, params: PARAMS, franken, arrival: [{ policy: POL, name: '4e4654', tx: T1, txId: 17, flagged: false }], ...(latestKeyBase === 'omit' ? {} : { latestKeyBase }), settings: {}, source: { bytes: 'tx_cbor' } },
     { kind: 'state', at: { tx: 1 }, utxos: [r(T1, 2, A0, 3000000n, [], 'initial', null, 0), r(T1, 10, A1, 2000000n, [{ policy: POL, name: '4e4654', qty: 1n }], 'initial', null, 1)] },
     { kind: 'deposit', tx: T2, txId: 3, time: {}, utxos: [r(T2, 0, A0, 4000000n, [], 'deposit', null, 3)] },
     { kind: 'mark', n: 1, blockTime: 900 },
@@ -198,6 +198,12 @@ test('a history file reads into parameters, the start state, events and intents'
   assert.throws(() => readHistory(historyText({ split: 'confirmation' })), /confirmation split/);
   assert.equal(readHistory(historyText({ split: 'confirmation' }), { analysisFreezeTx: 'ab'.repeat(32) }).analysisFreezeTx, 'ab'.repeat(32));
   assert.throws(() => intentFromHistory({ source: 'battery' }), /source battery/);
+  // The format is history 5. A history 4 file was written before vkey
+  // witnesses by the wallet's payment keys left the fixed parts, and is
+  // refused with that reason; any other format is refused as unknown.
+  assert.equal(HISTORY_FORMAT, 'unfrackit-research-sim history 5');
+  assert.throws(() => readHistory(historyText({ format: 'unfrackit-research-sim history 4' })), /history file: format unfrackit-research-sim history 4 was written before vkey witnesses by the wallet's payment keys left the fixed parts; regenerate the file with the history stage/);
+  assert.throws(() => readHistory(historyText({ format: 'unfrackit-research-sim history 3' })), /history file: format unfrackit-research-sim history 3, expected unfrackit-research-sim history 5$/);
 });
 
 test('the change address follows the outputs received; a wallet is refused only where the rule names no address it needs', () => {

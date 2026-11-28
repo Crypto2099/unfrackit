@@ -110,8 +110,17 @@
 // wallet's payment keys (its inputs, its held fixed inputs and required
 // signers among its keys) and the intent's other vkey witnesses as observed:
 // the signatures the wallet and the other parties add to the library's
-// transaction. When the transaction then carries more vkey witnesses than the
-// library priced, library.unpriced names the observed ones.
+// transaction. A needed wallet key none of the arm's inputs and collateral
+// inputs pays (kit/replay.mjs neededKeysBeyondInputs) has a fake witness of
+// the library's where the library reads it from a part (a fixed input, a
+// required signer, a certificate's or withdrawal's key credential); it
+// counts a native script's
+// signers under placeholder hashes, and no voter (internal/txBuilder.ts
+// buildFakeWitnessSet). Such a key without one gets a witness in the form of
+// the library's fake ones (fakeVkeyWitnesses). When the transaction then
+// carries more vkey witnesses than the library priced, library.unpriced
+// names the observed ones, and with them the witnesses of those needed keys,
+// of which the library is told no more than of the observed ones.
 //
 // A part the library's builder can neither write nor price (unpricedParts) is
 // written on the transaction it built, through the library's own types, as
@@ -166,11 +175,11 @@ import * as CostModel from '@evolution-sdk/evolution/CostModel';
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, emptyAuxiliaryData, listItems, requiredSigners, replayWitnessKeys, redeemerKey, targetKey, intentScripts } from '../kit/replay.mjs';
+import { replayRefusal, emptyAuxiliaryData, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, fixedInputKeys, redeemerKey, targetKey, intentScripts } from '../kit/replay.mjs';
 import { blake2b256 } from '../history/blake2b.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { need } from '../kit/params.mjs';
-import { decode, raw, head, encUint, asUint } from '../history/cbor.mjs';
+import { decode, raw, head, encUint, encBytes, encArray, asUint } from '../history/cbor.mjs';
 import { NOT_REPLAYABLE } from './contract.mjs';
 import { buildWithChange } from './change.mjs';
 import { inputOrder, recordsOf, libraryCollateral, keyCount, refuseUncovered, REPLAY_COVERAGE, errorText, txRecord } from './library.mjs';
@@ -255,6 +264,16 @@ const hexOf = (b) => Buffer.from(b).toString('hex');
 
 // The intent's witness-set entries with the given keys, decoded by the
 // library, or null.
+// Vkey witnesses in the form of the library's fake ones (internal/
+// txBuilder.ts buildFakeVKeyWitness: the key hash padded to 32 bytes as the
+// vkey, a signature of 64 zero bytes), one per key hash (hex), of the size
+// of a real one.
+function fakeVkeyWitnesses(hashes) {
+  if (!hashes.length) return [];
+  const items = hashes.map((h) => encArray([encBytes(Buffer.concat([Buffer.from(h, 'hex'), Buffer.alloc(4)])), encBytes(Buffer.alloc(64))]));
+  return E.TransactionWitnessSet.fromCBORHex(Buffer.concat([head(5, 1), encUint(0), encArray(items)]).toString('hex')).vkeyWitnesses;
+}
+
 function witnessesOf(fixed, keys) {
   const entries = keys.filter((k) => fixed.witnesses[k] !== undefined).map((k) => [encUint(k), Buffer.from(fixed.witnesses[k], 'hex')]);
   if (!entries.length) return null;
@@ -687,13 +706,23 @@ export async function buildEvo(state, intent, params, opts, { name = 'evo-lf', u
   if (!own.ok) return { ok: false, class: own.class, detail: own.detail };
   const keys = walletKeysOf(own, intent, inputs);
   const mine = (fake.witnessSet.vkeyWitnesses || []).filter((w) => keys.has(hexOf(w.vkey.bytes).slice(0, 56)));
-  if (mine.length !== keys.size) throw new Error(`${name}: the library's fake witness set has ${mine.length} of the wallet's ${keys.size} payment keys`);
+  // The library has a fake witness for every key it reads from its inputs,
+  // its collateral, the fixed inputs and the required signers; a needed key
+  // none of those names gets one of the library's form where it has none.
   const f = intent.fixed;
+  const beyond = f ? neededKeysBeyondInputs(f, { inputs, collateral: own.utxos }) : [];
+  const read = new Set([...fixedInputKeys(f), ...requiredSigners(f)]);
+  const unread = beyond.filter((h) => !read.has(h));
+  const faked = new Set(mine.map((w) => hexOf(w.vkey.bytes).slice(0, 56)));
+  const missing = [...keys].filter((h) => !faked.has(h));
+  const unknown = missing.filter((h) => !unread.includes(h));
+  if (unknown.length) throw new Error(`${name}: the library's fake witness set has ${keys.size - unread.length - unknown.length} of the ${keys.size - unread.length} wallet payment keys its inputs, collateral, fixed inputs and required signers name`);
+  const added = fakeVkeyWitnesses(missing);
   const others = f ? witnessesOf(f, [0, 2]) : null;
   const ws = tx.witnessSet;
   const after = (part) => unpriced.includes(part);
   const witnessSet = new E.TransactionWitnessSet.TransactionWitnessSet({
-    vkeyWitnesses: [...mine, ...(others && others.vkeyWitnesses ? others.vkeyWitnesses : [])],
+    vkeyWitnesses: [...mine, ...added, ...(others && others.vkeyWitnesses ? others.vkeyWitnesses : [])],
     nativeScripts: ws.nativeScripts,
     bootstrapWitnesses: after('bootstrap witnesses') ? others.bootstrapWitnesses : ws.bootstrapWitnesses,
     plutusV1Scripts: ws.plutusV1Scripts,
@@ -729,8 +758,9 @@ export async function buildEvo(state, intent, params, opts, { name = 'evo-lf', u
   // The intent's other vkey witnesses as observed, written after the library
   // priced the transaction, are unpriced when the transaction carries more
   // vkey witnesses than the fake witness set the library priced (it counts no
-  // DRep or committee key).
-  const observedUnpriced = !!(others && others.vkeyWitnesses && others.vkeyWitnesses.length) && witnessSet.vkeyWitnesses.length > (fake.witnessSet.vkeyWitnesses || []).length;
+  // DRep or committee key), and so are the needed wallet keys beyond its
+  // inputs, collateral and required signers.
+  const observedUnpriced = (!!(others && others.vkeyWitnesses && others.vkeyWitnesses.length) || beyond.length > 0) && witnessSet.vkeyWitnesses.length > (fake.witnessSet.vkeyWitnesses || []).length;
   return {
     ok: true,
     kind: 'single',

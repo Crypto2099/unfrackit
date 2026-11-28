@@ -38,7 +38,7 @@ import { basename } from 'node:path';
 import { shardOf, MACHINE_LABEL, MACHINE_LABEL_RULE } from '../options.mjs';
 import { walletsSha256, sha256 } from '../out/stage.mjs';
 import { expandJobs } from '../arms/plan.mjs';
-import { HISTORY_FORMAT } from '../state/history.mjs';
+import { HISTORY_FORMAT, historyFormatProblem } from '../state/history.mjs';
 import { loadSource } from './source.mjs';
 
 export const WALLET_INDEXES_FORMAT = 'unfrackit-research-sim wallet indexes 1';
@@ -134,7 +134,9 @@ function historyFacts(path, { collateral }) {
   };
   if (lines.length < 3) throw new Error(`history file ${name}: it needs a header, a start state and an end record`);
   const header = parse(lines[0], 'header');
-  if (header.kind !== 'header' || header.format !== HISTORY_FORMAT) throw new Error(`history file ${name}: format ${header.format}, expected ${HISTORY_FORMAT}`);
+  if (header.kind !== 'header') throw new Error(`history file ${name}: format ${header.format}, expected ${HISTORY_FORMAT}`);
+  const problem = historyFormatProblem(header.format);
+  if (problem) throw new Error(`history file ${name}: ${problem}`);
   const state = parse(lines[1], 'start state');
   const end = parse(lines[lines.length - 1], 'end record');
   if (state.kind !== 'state' || !Array.isArray(state.utxos)) throw new Error(`history file ${name}: no start state`);

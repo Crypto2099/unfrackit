@@ -41,7 +41,7 @@ import { runDir, homeDir } from '../history/paths.mjs';
 import { LIBRARY_TABLE } from '../arms/plan.mjs';
 import { RECORD_KINDS, KEY_FIELDS } from '../out/records.mjs';
 import { COLLATERAL_RULES } from '../replay/collateral.mjs';
-import { HISTORY_FORMAT } from '../state/history.mjs';
+import { historyFormatProblem } from '../state/history.mjs';
 import { intentFromHistory } from '../state/intent.mjs';
 import { replayedIntent } from '../kit/replay.mjs';
 import { normalizeParams, SYNTHETIC_PARAMS } from '../kit/params.mjs';
@@ -200,7 +200,7 @@ export function parseHistoryFile(text, { analysisFreezeTx = null } = {}) {
   const lines = text.split('\n').filter((l) => l.length).map((l) => JSON.parse(l));
   if (!lines.length || lines[0].kind !== 'header') refuse('a history file has no header');
   const header = lines[0];
-  if (header.format !== HISTORY_FORMAT) refuse(`a history file of format ${header.format}, expected ${HISTORY_FORMAT}`);
+  if (historyFormatProblem(header.format)) refuse(`a history file of ${historyFormatProblem(header.format)}`);
   if (header.split === 'confirmation' && !analysisFreezeTx) refuse(`the history file of wallet ${header.wallet} is in the confirmation split, and no analysis-freeze transaction was given`);
   const end = lines[lines.length - 1];
   if (end.kind !== 'end') refuse(`the history file of wallet ${header.wallet} has no end record`);
@@ -504,7 +504,7 @@ export function reduceWallet(ctx, index, records) {
     if (sha256Of(bytes) !== entry.sha256) refuse(`wallet ${index}: its history file does not match wallets.json's SHA-256`);
     const text = bytes.toString('utf8');
     const head = peekHeader(text);
-    if (head.format !== HISTORY_FORMAT) refuse(`a history file of format ${head.format}, expected ${HISTORY_FORMAT}`);
+    if (historyFormatProblem(head.format)) refuse(`a history file of ${historyFormatProblem(head.format)}`);
     if (head.split === 'confirmation' && !o.analysisFreezeTx) refuse(`the history file of wallet ${head.wallet} is in the confirmation split, and no analysis-freeze transaction was given`);
     if (String(head.wallet) !== id) refuse(`wallet ${index}: its history file's wallet differs from its name`);
     if (head.frame !== o.window) refuse(`wallet ${index}: its history file is of the frame ${head.frame}`);

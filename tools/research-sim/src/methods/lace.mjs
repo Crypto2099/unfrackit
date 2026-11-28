@@ -158,6 +158,10 @@
 // transaction then carries more vkey witnesses than the library priced (its
 // own count of unique signers, getUniqueSignerKeyHashes), library.unpriced
 // names the observed ones.
+// The witnesses of the needed wallet keys none of the arm's inputs and
+// collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which
+// the library is told no more than of the observed ones, are named with
+// them.
 // Not replayable (laceRefusal): body field 6, as for every adapter
 // (kit/replay.mjs replayRefusal); a redeemer the library cannot attach, which
 // is any vote or proposal redeemer, a certificate redeemer on a kind other
@@ -181,7 +185,7 @@ import { fileURLToPath } from 'node:url';
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { decode, asUint, asBytes, encArray, encUint } from '../history/cbor.mjs';
 import { blake2b256 } from '../history/blake2b.mjs';
@@ -634,6 +638,7 @@ export async function buildLace(T, state, intent, params, opts, { name = 'lace-r
   // other vkey witnesses as observed.
   const keys = replayWitnessKeys(f, { inputs, collateral: collateral && coreTx.body.collaterals && coreTx.body.collaterals.length ? [collateral] : [] });
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = f ? neededKeysBeyondInputs(f, { inputs, collateral: collateral && coreTx.body.collaterals && coreTx.body.collaterals.length ? [collateral] : [] }) : [];
   const S = L.Serialization;
   const vkeys = [...syntheticVkeys(T, keys.size), ...others].map((x) => S.VkeyWitness.fromCbor(hexOf(x)));
   const ws = tx.witnessSet();
@@ -644,7 +649,7 @@ export async function buildLace(T, state, intent, params, opts, { name = 'lace-r
   const bytes = tx.toCbor();
   const size = inspectTx(bytes).size;
   const fee = tx.body().fee();
-  const unpriced = others.length > 0 && vkeys.length > priced ? [...after, 'observed vkey witnesses'] : after;
+  const unpriced = others.length + beyond.length > 0 && vkeys.length > priced ? [...after, 'observed vkey witnesses'] : after;
   return {
     ok: true,
     kind: 'single',

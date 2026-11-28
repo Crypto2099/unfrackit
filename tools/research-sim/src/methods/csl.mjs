@@ -69,7 +69,7 @@ import { passMachineErrors } from '../kit/machine.mjs';
 import { buildWithChange } from './change.mjs';
 import { inputOrder, recordsOf, keyCount, refuseUncovered, REPLAY_COVERAGE, errorText, txRecord } from './library.mjs';
 import { inspectTx, unspentOutputParts } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, intentScripts, redeemerKey, targetKey } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, intentScripts, redeemerKey, targetKey } from '../kit/replay.mjs';
 import { NOT_REPLAYABLE } from './contract.mjs';
 import { totalCollateralFor } from '../replay/collateral.mjs';
 import { minFee } from '../kit/fee.mjs';
@@ -746,14 +746,17 @@ function cslReplay(T, { strategy, preferPureChange }, state, intent, params, opt
     const size = inspectTx(bytes).size;
     // The parts written after CSL priced the transaction, which its fee need
     // not count: the intent's other vkey witnesses and its bootstrap witnesses
-    // as observed. They are unpriced when the transaction outgrew the one CSL
-    // priced (full_size, :2356-2358: the transaction with fake witnesses for
-    // the keys CSL counts, :11-28, :33-89), as for a Shelley stake
+    // as observed, and the witnesses of the needed wallet keys none of the
+    // arm's inputs and collateral inputs pays (kit/replay.mjs
+    // neededKeysBeyondInputs), which CSL counts only where it reads the part
+    // that needs one. They are unpriced when the transaction outgrew the one
+    // CSL priced (full_size, :2356-2358: the transaction with fake witnesses
+    // for the keys CSL counts, :11-28, :33-89), as for a Shelley stake
     // registration, whose witness CSL does not count (certificates_builder.rs:
-    // 241-247).
+    // 241-247); both are named the observed vkey witnesses.
     const unpriced = [];
     if (f && bytes.length / 2 > tb.full_size()) {
-      if (f.witnesses[0] !== undefined) unpriced.push('observed vkey witnesses');
+      if (f.witnesses[0] !== undefined || neededKeysBeyondInputs(f, { inputs, collateral: collateral ? [collateral] : [] }).length) unpriced.push('observed vkey witnesses');
       if (f.witnesses[2] !== undefined) unpriced.push('observed bootstrap witnesses');
     }
     return { ok: true, kind: 'single', txs: [txRecord(bytes, walletRefs, fee, size, n)], library: { fee, finalMinFee: minFee(params, size, f ? f.scriptFee : 0n), unpriced } };

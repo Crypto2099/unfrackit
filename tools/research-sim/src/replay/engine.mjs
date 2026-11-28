@@ -109,7 +109,7 @@ import { inspectTx } from '../kit/inspect.mjs';
 import { CLASSES } from '../kit/check.mjs';
 import { walletControlledFee, minFee } from '../kit/fee.mjs';
 import { outputMinimum } from '../kit/check.mjs';
-import { changeOutputBytes, fixedInputValues, carriesCollateral, replayedIntent, missingRedeemers, requiredSigners } from '../kit/replay.mjs';
+import { changeOutputBytes, fixedInputValues, carriesCollateral, replayedIntent, missingRedeemers, requiredSigners, neededWalletKeys } from '../kit/replay.mjs';
 import { checkResult, checkOptions, choosesOwnCollateral, NOT_REPLAYABLE, RunError } from '../methods/contract.mjs';
 import { planOnly, StopPoint } from '../treatment/run.mjs';
 import { checkArm } from '../arms/arms.mjs';
@@ -195,22 +195,24 @@ export function spendCollateralAvailability(T, params, state, intent, suffices) 
   return out;
 }
 
-// The keys (hex) of the intent's fixed vkey witnesses that neither a fixed
-// input's key nor one of the intent's required signers accounts for (stake
-// keys, voters, native scripts' keys), as a Set: with the keys the kit reads
-// from the transaction (its inputs' and collateral inputs' key payment
-// credentials and its required signers, kit/check.mjs) they are the keys the
-// kit requires a witness for, each distinct key once, so a key a library also
-// writes as a required signer (a stake key, for one) is needed once.
+// The keys (hex) the kit requires a witness for beside the keys it reads from
+// the transaction (its inputs' and collateral inputs' key payment
+// credentials and its required signers, kit/check.mjs), as a Set: the keys
+// of the intent's fixed vkey witnesses that neither a fixed input's key nor
+// one of the intent's required signers accounts for (stake keys, voters,
+// native scripts' keys), and the intent's needed wallet keys (kit/replay.mjs
+// neededWalletKeys), whose witnesses every arm writes. With the keys read
+// from the transaction, each distinct key is needed once, so a key a library
+// also writes as a required signer (a stake key, for one) is needed once.
 export function fixedExtraWitnesses(intent) {
   const f = intent.fixed;
-  if (!f || f.witnesses[0] === undefined) return new Set();
+  const extra = new Set(neededWalletKeys(f));
+  if (!f || f.witnesses[0] === undefined) return extra;
   const b = Buffer.from(f.witnesses[0], 'hex');
   const n = decode(b);
   const arr = n.mt === 6 ? n.item : n;
   const inputKeys = new Set(fixedInputValues(intent).filter((x) => x.addr.paymentKind === 'key' && !x.walletKey).map((x) => x.addr.payment));
   const signers = new Set(requiredSigners(f));
-  const extra = new Set();
   for (const w of arr.items) {
     const h = blake2b224(Buffer.from(raw(b, w.items[0])).subarray(2)).toString('hex');
     if (!inputKeys.has(h) && !signers.has(h)) extra.add(h);

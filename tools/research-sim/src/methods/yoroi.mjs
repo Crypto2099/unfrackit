@@ -115,7 +115,11 @@
 // per key it counts. The method writes, in CSL 14.1.2's encoding, one
 // synthetic vkey witness per wallet key (kit/replay.mjs replayWitnessKeys),
 // then the intent's other vkey witnesses as observed, and keeps the wallet's
-// body and auxiliary data bytes as they are.
+// body and auxiliary data bytes as they are. library.unpriced names the
+// observed vkey witnesses whenever the intent carries any, or the
+// transaction carries a witness of a needed wallet key none of the wallet's
+// inputs pays (kit/replay.mjs neededKeysBeyondInputs): the wallet is
+// told of neither.
 //
 // Change policies: 'default' (L/own) is the wallet's own change. 'layout'
 // (L/layout) makes the same call, reads the wallet inputs from the
@@ -157,7 +161,7 @@
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, replayWitnessKeys, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, replayWitnessKeys, neededKeysBeyondInputs, syntheticVkeys } from '../kit/replay.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { decode, raw, asUint } from '../history/cbor.mjs';
 import { decodeTx, assembleTx } from '../history/tx.mjs';
@@ -509,7 +513,7 @@ export function yoroiMethod(T) {
       const bytes = withWitnesses(T, Y.CSL, r.tx, n, f);
       const t = inspectTx(bytes);
       const fee = t.fee;
-      const unpriced = f && f.witnesses[0] !== undefined ? ['observed vkey witnesses'] : [];
+      const unpriced = f && (f.witnesses[0] !== undefined || neededKeysBeyondInputs(f, { inputs }).length) ? ['observed vkey witnesses'] : [];
       return { ok: true, kind: 'single', txs: [txRecord(bytes, refs, fee, t.size, n)], library: { fee, finalMinFee: minFee(params, t.size, 0n), unpriced } };
     }
   };
