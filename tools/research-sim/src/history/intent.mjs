@@ -28,10 +28,13 @@
 //   conway.cddl:107-128), the witness-set entries other than the wallet's own
 //   payment-key witnesses, keyed by witness-set key (:760-771), the
 //   redeemers with the item each points at, and the auxiliary data; the
-//   script fee and the bytes of the fixed parts, computed once.
+//   script fee and the bytes of the fixed parts, computed once, as the replay
+//   writes them (rebuild.mjs writtenDifference).
 // - collateral: required when the transaction carries a redeemer or is
 //   phase-2-invalid; the observed collateral for reporting.
-// - the observed facts of the fidelity check.
+// - the observed facts of the fidelity check, among them what the ledger's
+//   view below drops from the bytes, where it drops anything: droppedBytes,
+//   and wireWalletWitnesses, the wallet's vkey witnesses on the wire.
 //
 // Every intent is checked before it is written: db-sync's consumed inputs
 // equal the transaction's (body inputs, or collateral inputs when it is
@@ -39,6 +42,17 @@
 // with db-sync's; value is conserved; and the transaction rebuilt from the
 // intent's parts and the observed wallet parts has the transaction's exact
 // body hash and size. A failure stops the run with the transaction named.
+//
+// Every value is the one the ledger decoded (tx.mjs, value.mjs, address.mjs),
+// which is also the one db-sync writes its rows from: a repeated input,
+// signer or witness once, a repeated map key with its last value, zero
+// quantities and empty asset maps dropped, an output address as the ledger
+// stores it, and two redeemers with one pointer as the one the decoder keeps,
+// so the script fee is over the ledger's execution units. A body field or
+// witness-set key present and empty is not a fixed part, as an absent one is
+// not. The fixed parts keep their original bytes, which the rebuild check
+// needs; a replay writes them in a form Conway's decoder accepts
+// (kit/replay.mjs conwayForm).
 
 import { decodeOutput, withCoin, encodeOutput, unspentOutput } from './output.mjs';
 import { parseAddress } from './address.mjs';
@@ -59,14 +73,16 @@ import {
   proposals,
   voters,
   vkeyWitnesses,
+  wireVkeyWitnesses,
   redeemers,
   fee,
   donation,
   totalCollateral,
-  collateralReturn
+  collateralReturn,
+  isEmptyField
 } from './tx.mjs';
 import { assetClasses, spendType } from './spendtype.mjs';
-import { rebuildCheck, withoutFixedSize, IntentCheck, NOT_FIXED_BODY } from './rebuild.mjs';
+import { rebuildCheck, withoutFixedSize, repeatBytes, droppedBytes, writtenDifference, IntentCheck, NOT_FIXED_BODY } from './rebuild.mjs';
 
 export { IntentCheck, NOT_FIXED_BODY };
 
@@ -233,6 +249,13 @@ export function spendEvent(ctx, w, b) {
   };
   const vks = vkeyWitnesses(tx);
   const walletWitnesses = vks.filter((v) => walletKeys.has(v.keyHash));
+  // What the ledger's view drops from the bytes, recorded where it is not
+  // nothing: the bytes no part holds (rebuild.mjs droppedBytes), and the
+  // wallet's vkey witnesses as the bytes carry them, repeats included.
+  const dropped = droppedBytes(tx);
+  const wireWallet = wireVkeyWitnesses(tx).filter((v) => walletKeys.has(v.keyHash)).length;
+  if (dropped) observedBase.droppedBytes = dropped;
+  if (wireWallet !== walletWitnesses.length) observedBase.wireWalletWitnesses = wireWallet;
 
   if (!tx.isValid) return invalidSpend(ctx, w, b, { time, observedBase, collIns, walletConsumed, walletWitnesses });
 
@@ -346,11 +369,11 @@ export function spendEvent(ctx, w, b) {
 
   // Fixed parts.
   const body = {};
-  for (const k of tx.body.order) if (!NOT_FIXED_BODY.has(k)) body[k] = hex(tx.body.fields.get(k).raw);
+  for (const k of tx.body.order) if (!NOT_FIXED_BODY.has(k) && !isEmptyField(tx, 'body', k)) body[k] = hex(tx.body.fields.get(k).raw);
   const otherW = vks.filter((v) => !walletKeys.has(v.keyHash));
   const witnesses = {};
   if (otherW.length) witnesses[0] = hex(Buffer.concat([head(4, otherW.length), ...otherW.map((v) => v.raw)]));
-  for (const k of tx.wits.order) if (k !== 0) witnesses[k] = hex(tx.wits.fields.get(k).raw);
+  for (const k of tx.wits.order) if (k !== 0 && !isEmptyField(tx, 'wits', k)) witnesses[k] = hex(tx.wits.fields.get(k).raw);
   const target = redeemerTarget(tx);
   const reds = redeemers(tx).map((r) => ({ tag: r.tag, target: target(r), data: r.data, exUnits: r.exUnits }));
   const refIns = referenceInputs(tx).map((x) => ({ ref: x.ref, cbor: recordCbor(ctx, ctx.resolved.get(x.ref)) }));
@@ -362,7 +385,6 @@ export function spendEvent(ctx, w, b) {
   const scriptFee = (reds.length && snap.priceMem ? executionFee(snap, mem, steps) : 0n) + refScriptFee(snap, Number(refSize));
   const hasFixed = fixedInputs.length || refIns.length || Object.keys(body).length || Object.keys(witnesses).length || reds.length || tx.aux;
   const selectableRefs = new Set(selectable.map((r) => r.ref));
-  const fixedBytes = tx.size - withoutFixedSize(tx, { selectableRefs, walletWitnesses });
   const fixed = hasFixed
     ? {
         inputs: fixedInputs,
@@ -372,10 +394,11 @@ export function spendEvent(ctx, w, b) {
         redeemers: reds,
         auxiliaryData: tx.aux ? hex(tx.aux.raw) : null,
         scriptFee,
-        fixedBytes,
+        fixedBytes: 0,
         refScriptBytes: Number(refSize)
       }
     : null;
+  if (fixed) fixed.fixedBytes = tx.size - repeatBytes(tx) - withoutFixedSize(tx, { selectableRefs, walletWitnesses }) + writtenDifference(tx, { fixed, fixedRefs: new Set(fixedInputs.map((x) => x.ref)) });
 
   // Collateral.
   const ret = collateralReturn(tx);

@@ -31,9 +31,12 @@
 //                        is charged to no arm
 //   mark                 every 30 days of block time: counted
 // Every arm replays the same intents in the same order, each with its builder
-// leftovers left out (kit/replay.mjs withoutLeftovers): no method, feasibility
-// test or check sees the observed transaction's network id or an auxiliary
-// data holding no metadata and no script. An intent:
+// leftovers left out and in the form Conway's decoder accepts (kit/replay.mjs
+// replayedIntent): no method, feasibility test or check sees the observed
+// transaction's network id, an auxiliary data holding no metadata and no
+// script, or a shape an era before Conway allowed and Conway's decoder
+// rejects (an empty field, a repeated set element or map key, a zero
+// quantity, an address with bytes after its parts). An intent:
 //   - phase-2-invalid: its only effect is the forfeit. The arm provides
 //     collateral under its rule (the smallest eligible UTxO that can carry the
 //     forfeit, ties by txid#index), loses the observed total collateral, and
@@ -106,7 +109,7 @@ import { inspectTx } from '../kit/inspect.mjs';
 import { CLASSES } from '../kit/check.mjs';
 import { walletControlledFee, minFee } from '../kit/fee.mjs';
 import { outputMinimum } from '../kit/check.mjs';
-import { changeOutputBytes, fixedInputValues, carriesCollateral, withoutLeftovers, missingRedeemers, requiredSigners } from '../kit/replay.mjs';
+import { changeOutputBytes, fixedInputValues, carriesCollateral, replayedIntent, missingRedeemers, requiredSigners } from '../kit/replay.mjs';
 import { checkResult, checkOptions, choosesOwnCollateral, NOT_REPLAYABLE, RunError } from '../methods/contract.mjs';
 import { planOnly, StopPoint } from '../treatment/run.mjs';
 import { checkArm } from '../arms/arms.mjs';
@@ -215,13 +218,14 @@ export function fixedExtraWitnesses(intent) {
   return extra;
 }
 
-// An event as the replay takes it: an intent's with its builder leftovers
-// left out, any other unchanged.
+// An event as the replay takes it: an intent's in Conway's form and with its
+// builder leftovers left out (kit/replay.mjs replayedIntent), any other
+// unchanged.
 const REPLAYED = new WeakMap();
 function replayedEvent(e) {
   if (e.kind !== 'intent') return e;
   if (!REPLAYED.has(e)) {
-    const intent = withoutLeftovers(e.intent);
+    const intent = replayedIntent(e.intent);
     REPLAYED.set(e, intent === e.intent ? e : { ...e, intent });
   }
   return REPLAYED.get(e);
@@ -315,7 +319,7 @@ export async function replay(T, params, source, job) {
   // for a forfeit and a built spend.
   const after = (st) => ({ utxosAfter: st.utxos, largestValueBytesAfter: st.largestValueBytes, lockedAdaAfter: st.lockedAda, lockedAdaPerTokenAfter: st.lockedAdaPerToken, tokensAfter: st.tokens });
 
-  // The events with every intent's builder leftovers left out.
+  // The events with every intent as the replay takes it.
   const events = source.events.map(replayedEvent);
 
   // The intents of each parallel burst, in order, for its separate pass.

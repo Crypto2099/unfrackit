@@ -89,3 +89,100 @@ export function rewardAddress(kind, hashHex, networkTag) {
   const header = ((kind === 'script' ? 15 : 14) << 4) | networkTag;
   return Buffer.concat([Buffer.from([header]), Buffer.from(hashHex, 'hex')]);
 }
+
+// An output's address as the ledger keeps it, and as Conway's decoder would
+// take it (cardano-ledger, libs/cardano-ledger-core/src/Cardano/Ledger/
+// Address.hs:459-496, fromCborBothAddr). Before protocol version 7 the
+// decoder reads a Shelley address's parts and crops whatever follows them
+// from the bytes it stores (fromCborBackwardsBothAddr); at 7 and 8 bytes
+// after the parts fail, and from 9 so does a pointer whose slot is not a
+// 32-bit value or whose transaction or certificate index is not a 16-bit one
+// (decodePtr, :762-768, with the length checks of decodeVariableLengthWord16
+// and Word32, :823-860); below 9 such a pointer is normalized to slot 0,
+// index 0, certificate 0 (mkPtrNormalized, Credential.hs:263-269). A pointer
+// is three variable-length integers, seven bits a byte, the high bit set on
+// every byte but the last. Below 9 each is read as the ledger's lenient
+// decoder reads it, from any number of bytes into a 64-bit word that wraps
+// (decodeVariableLengthWord64, :869-875, shifting a Word64 left by seven bits
+// a byte), so an over-long integer still ends where the ledger's ends.
+const POINTER_LIMITS = [{ bytes: 5, mask: 0b11110000 }, { bytes: 3, mask: 0b11111100 }, { bytes: 3, mask: 0b11111100 }];
+const WORD64 = (1n << 64n) - 1n;
+
+// The three integers of a pointer at byte i, or null when the bytes end
+// before the third does.
+function readPointer(b, i) {
+  const parts = [];
+  for (let k = 0; k < 3; k++) {
+    const start = i;
+    let v = 0n;
+    for (;;) {
+      if (i >= b.length) return null;
+      const x = b[i++];
+      v = ((v << 7n) | BigInt(x & 0x7f)) & WORD64;
+      if (!(x & 0x80)) break;
+    }
+    parts.push({ value: v, start, end: i });
+  }
+  return { parts, end: i };
+}
+
+// The bytes the ledger stores for an output's address: a Shelley address
+// cropped after its parts (a base address after 57 bytes, an enterprise one
+// after 29, a pointer one after its three integers); any other address as it
+// is. In the eras that allow trailing bytes this is the ledger's cropping; in
+// the later ones such bytes fail to decode, so no address on chain changes.
+export function storedAddress(bytes) {
+  const b = Buffer.from(bytes);
+  const type = b[0] >> 4;
+  if (type <= 3 && b.length > 57) return b.subarray(0, 57);
+  if ((type === 6 || type === 7) && b.length > 29) return b.subarray(0, 29);
+  if ((type === 4 || type === 5) && b.length > 29) {
+    const p = readPointer(b, 29);
+    if (p && p.end < b.length) return b.subarray(0, p.end);
+  }
+  return b;
+}
+
+// Why Conway's decoder rejects an output's address, or null: bytes after a
+// Shelley address's parts, or a pointer it cannot hold.
+export function conwayAddressProblem(bytes) {
+  const b = Buffer.from(bytes);
+  const type = b[0] >> 4;
+  if (type <= 3 && b.length !== 57) return `a base address of ${b.length} bytes`;
+  if ((type === 6 || type === 7) && b.length !== 29) return `an enterprise address of ${b.length} bytes`;
+  if (type === 4 || type === 5) {
+    const p = b.length > 29 ? readPointer(b, 29) : null;
+    if (!p) return 'a pointer address whose pointer does not decode';
+    if (p.end !== b.length) return 'a pointer address with bytes after its pointer';
+    for (let k = 0; k < 3; k++) {
+      const { start, end } = p.parts[k];
+      const lim = POINTER_LIMITS[k];
+      if (end - start > lim.bytes || (end - start === lim.bytes && (b[start] & lim.mask) !== 0b10000000)) return 'a pointer address whose pointer is out of range';
+    }
+  }
+  return null;
+}
+
+const encVar = (v) => {
+  const out = [Number(v & 0x7fn)];
+  for (let x = v >> 7n; x > 0n; x >>= 7n) out.unshift(Number(x & 0x7fn) | 0x80);
+  return Buffer.from(out);
+};
+
+// The closest address Conway's decoder accepts to an output's address as an
+// earlier era decoded it: the stored bytes (storedAddress), a pointer out of
+// range written as the normalized pointer (slot 0, index 0, certificate 0) in
+// the shortest form, every other address as it is.
+export function conwayAddress(bytes) {
+  const b = storedAddress(bytes);
+  const type = b[0] >> 4;
+  if ((type === 4 || type === 5) && conwayAddressProblem(b)) {
+    const p = readPointer(b, 29);
+    if (!p) return b;
+    const [slot, tx, cert] = p.parts.map((x) => x.value);
+    const fits = slot < 1n << 32n && tx < 1n << 16n && cert < 1n << 16n;
+    const vals = fits ? [slot, tx, cert] : [0n, 0n, 0n];
+    return Buffer.concat([b.subarray(0, 29), ...vals.map(encVar)]);
+  }
+  return b;
+}

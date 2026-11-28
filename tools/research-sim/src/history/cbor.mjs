@@ -6,7 +6,9 @@
 //
 // Transactions are read as they sit on chain, so the decoder is lenient: it
 // accepts indefinite lengths, non-shortest heads, tags and every simple value,
-// and records where each item starts and ends. Every part of a transaction the
+// and records where each item starts and ends. It keeps its own stack of open
+// items instead of recursing, so no nesting a transaction can hold exhausts
+// Node's call stack. Every part of a transaction the
 // simulator holds constant (an input set, a certificate, a redeemer, a
 // witness) is then sliced from the original bytes rather than re-encoded.
 //
@@ -45,108 +47,151 @@ function readArg(buf, pos, ai) {
   return fail(pos, `reserved additional information ${ai}`);
 }
 
-function item(buf, pos) {
-  const s = pos;
-  if (pos >= buf.length) fail(pos, 'unexpected end');
-  const ib = buf[pos++];
-  const mt = ib >> 5;
-  const ai = ib & 31;
-  const { v, p } = readArg(buf, pos, ai);
-  pos = p;
-  switch (mt) {
-    case 0:
-    case 1: {
-      if (v === null) fail(s, 'indefinite integer');
-      return { mt, s, e: pos, value: mt === 0 ? v : -1n - v };
+// One item from `start`, decoded with an explicit stack rather than by
+// recursion, so that nesting as deep as the input allows (a 16,384-byte
+// transaction can nest about 16,000 arrays) decodes at Node's default stack
+// size. A frame is an open array (kind 4), map (5) or tag (6): its node, the
+// items it still expects (-1 for an indefinite length) and, for a map, the key
+// read before its value.
+function item(buf, start) {
+  let pos = start;
+  const stack = [];
+  for (;;) {
+    let node;
+    const top = stack.length ? stack[stack.length - 1] : null;
+    if (top !== null && top.left === -1) {
+      if (pos >= buf.length) fail(pos, 'unexpected end');
+      if (buf[pos] === 0xff && top.key === null) {
+        pos++;
+        top.node.e = pos;
+        stack.pop();
+        node = top.node;
+      }
     }
-    case 2:
-    case 3: {
-      let bytes;
-      let indefinite = false;
-      if (v === null) {
-        indefinite = true;
-        const parts = [];
-        for (;;) {
-          if (pos >= buf.length) fail(pos, 'unexpected end');
-          if (buf[pos] === 0xff) {
-            pos++;
-            break;
-          }
-          const chunk = item(buf, pos);
-          if (chunk.mt !== mt || chunk.indefinite) fail(pos, 'bad chunk in an indefinite string');
-          parts.push(mt === 2 ? chunk.value : Buffer.from(chunk.value, 'utf8'));
-          pos = chunk.e;
+    if (node === undefined) {
+      const s = pos;
+      if (pos >= buf.length) fail(pos, 'unexpected end');
+      const ib = buf[pos++];
+      const mt = ib >> 5;
+      const ai = ib & 31;
+      const { v, p } = readArg(buf, pos, ai);
+      pos = p;
+      switch (mt) {
+        case 0:
+        case 1: {
+          if (v === null) fail(s, 'indefinite integer');
+          node = { mt, s, e: pos, value: mt === 0 ? v : -1n - v };
+          break;
         }
-        bytes = Buffer.concat(parts);
+        case 2:
+        case 3: {
+          let bytes;
+          let indefinite = false;
+          if (v === null) {
+            indefinite = true;
+            const parts = [];
+            for (;;) {
+              if (pos >= buf.length) fail(pos, 'unexpected end');
+              if (buf[pos] === 0xff) {
+                pos++;
+                break;
+              }
+              const cs = pos;
+              const cb = buf[pos++];
+              const ca = readArg(buf, pos, cb & 31);
+              if (cb >> 5 !== mt || ca.v === null) fail(cs, 'bad chunk in an indefinite string');
+              pos = ca.p;
+              if (ca.v > BigInt(buf.length - pos)) fail(pos, 'length beyond input');
+              const n = Number(ca.v);
+              parts.push(buf.subarray(pos, pos + n));
+              pos += n;
+            }
+            bytes = Buffer.concat(parts);
+          } else {
+            const n = Number(v);
+            if (v > BigInt(buf.length - pos)) fail(pos, 'length beyond input');
+            bytes = buf.subarray(pos, pos + n);
+            pos += n;
+          }
+          node = { mt, s, e: pos, value: mt === 2 ? bytes : bytes.toString('utf8'), indefinite };
+          break;
+        }
+        case 4: {
+          if (v === null) {
+            stack.push({ kind: 4, node: { mt, s, e: -1, items: [], indefinite: true }, left: -1, key: null });
+            continue;
+          }
+          if (v > BigInt(buf.length - pos)) fail(pos, 'array length beyond input');
+          node = { mt, s, e: pos, items: [], indefinite: false };
+          if (v > 0n) {
+            stack.push({ kind: 4, node, left: Number(v), key: null });
+            continue;
+          }
+          break;
+        }
+        case 5: {
+          if (v === null) {
+            stack.push({ kind: 5, node: { mt, s, e: -1, entries: [], indefinite: true }, left: -1, key: null });
+            continue;
+          }
+          if (v > BigInt(buf.length - pos)) fail(pos, 'map length beyond input');
+          node = { mt, s, e: pos, entries: [], indefinite: false };
+          if (v > 0n) {
+            stack.push({ kind: 5, node, left: Number(v), key: null });
+            continue;
+          }
+          break;
+        }
+        case 6: {
+          if (v === null) fail(s, 'indefinite tag');
+          stack.push({ kind: 6, node: { mt, s, e: -1, tag: v, item: null }, left: 1, key: null });
+          continue;
+        }
+        case 7: {
+          if (ai < 24) node = { mt, s, e: pos, simple: ai };
+          else if (ai === 24) node = { mt, s, e: pos, simple: Number(v) };
+          else if (ai === 25 || ai === 26 || ai === 27) node = { mt, s, e: pos, float: v };
+          else fail(s, 'unexpected break');
+          break;
+        }
+        default:
+          fail(s, 'unreachable');
+      }
+    }
+    // Hand the finished node to the frames it completes.
+    for (;;) {
+      if (!stack.length) return node;
+      const f = stack[stack.length - 1];
+      if (f.kind === 4) {
+        f.node.items.push(node);
+        if (f.left > 0 && --f.left === 0) {
+          f.node.e = pos;
+          stack.pop();
+          node = f.node;
+          continue;
+        }
+      } else if (f.kind === 5) {
+        if (f.key === null) {
+          f.key = node;
+        } else {
+          f.node.entries.push([f.key, node]);
+          f.key = null;
+          if (f.left > 0 && --f.left === 0) {
+            f.node.e = pos;
+            stack.pop();
+            node = f.node;
+            continue;
+          }
+        }
       } else {
-        const n = Number(v);
-        if (v > BigInt(buf.length - pos)) fail(pos, 'length beyond input');
-        bytes = buf.subarray(pos, pos + n);
-        pos += n;
+        f.node.item = node;
+        f.node.e = node.e;
+        stack.pop();
+        node = f.node;
+        continue;
       }
-      const value = mt === 2 ? bytes : bytes.toString('utf8');
-      return { mt, s, e: pos, value, indefinite };
+      break;
     }
-    case 4: {
-      const items = [];
-      if (v === null) {
-        for (;;) {
-          if (pos >= buf.length) fail(pos, 'unexpected end');
-          if (buf[pos] === 0xff) {
-            pos++;
-            break;
-          }
-          const x = item(buf, pos);
-          items.push(x);
-          pos = x.e;
-        }
-        return { mt, s, e: pos, items, indefinite: true };
-      }
-      if (v > BigInt(buf.length - pos)) fail(pos, 'array length beyond input');
-      for (let i = 0n; i < v; i++) {
-        const x = item(buf, pos);
-        items.push(x);
-        pos = x.e;
-      }
-      return { mt, s, e: pos, items, indefinite: false };
-    }
-    case 5: {
-      const entries = [];
-      const one = () => {
-        const k = item(buf, pos);
-        pos = k.e;
-        const x = item(buf, pos);
-        pos = x.e;
-        entries.push([k, x]);
-      };
-      if (v === null) {
-        for (;;) {
-          if (pos >= buf.length) fail(pos, 'unexpected end');
-          if (buf[pos] === 0xff) {
-            pos++;
-            break;
-          }
-          one();
-        }
-        return { mt, s, e: pos, entries, indefinite: true };
-      }
-      if (v > BigInt(buf.length - pos)) fail(pos, 'map length beyond input');
-      for (let i = 0n; i < v; i++) one();
-      return { mt, s, e: pos, entries, indefinite: false };
-    }
-    case 6: {
-      if (v === null) fail(s, 'indefinite tag');
-      const x = item(buf, pos);
-      return { mt, s, e: x.e, tag: v, item: x };
-    }
-    case 7: {
-      if (ai < 24) return { mt, s, e: pos, simple: ai };
-      if (ai === 24) return { mt, s, e: pos, simple: Number(v) };
-      if (ai === 25 || ai === 26 || ai === 27) return { mt, s, e: pos, float: v };
-      return fail(s, 'unexpected break');
-    }
-    default:
-      return fail(s, 'unreachable');
   }
 }
 
@@ -242,5 +287,49 @@ export const encArray = (items) => Buffer.concat([head(4, items.length), ...item
 export const encMap = (pairs) => Buffer.concat([head(5, pairs.length), ...pairs.flat()]);
 export const encTag = (tag, inner) => Buffer.concat([head(6, tag), inner]);
 export const NULL = Buffer.from([0xf6]);
+
+// The value a decoded item holds, as bytes two items can be compared by: the
+// item re-encoded with definite lengths and shortest heads, indefinite
+// strings joined, map entries in their order on the wire. Two encodings of
+// one value give the same bytes. Written with an explicit stack, as the
+// decoder is.
+export function valueBytes(buf, node) {
+  const out = [];
+  const work = [node];
+  while (work.length) {
+    const n = work.pop();
+    if (Buffer.isBuffer(n)) {
+      out.push(n);
+      continue;
+    }
+    switch (n.mt) {
+      case 0:
+      case 1:
+        out.push(encInt(n.value));
+        break;
+      case 2:
+        out.push(encBytes(n.value));
+        break;
+      case 3:
+        out.push(encText(n.value));
+        break;
+      case 4:
+        out.push(head(4, n.items.length));
+        for (let i = n.items.length - 1; i >= 0; i--) work.push(n.items[i]);
+        break;
+      case 5:
+        out.push(head(5, n.entries.length));
+        for (let i = n.entries.length - 1; i >= 0; i--) work.push(n.entries[i][1], n.entries[i][0]);
+        break;
+      case 6:
+        out.push(head(6, n.tag));
+        work.push(n.item);
+        break;
+      default:
+        out.push(n.simple !== undefined && n.simple < 24 ? Buffer.from([0xe0 | n.simple]) : buf.subarray(n.s, n.e));
+    }
+  }
+  return Buffer.concat(out);
+}
 export const TRUE = Buffer.from([0xf5]);
 export const FALSE = Buffer.from([0xf4]);

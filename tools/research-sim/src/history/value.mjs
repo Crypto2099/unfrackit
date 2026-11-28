@@ -44,23 +44,28 @@ export function assetMap(list) {
 }
 
 // A multi-asset map node of quantities (unsigned for outputs, signed for a
-// mint field) to an asset list. Zero quantities are dropped, as the ledger
-// drops them when it decodes a multi-asset before protocol version 9 and
-// refuses them from it (eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:
-// 324-354, decodeMultiAsset and pruneZeroMultiAsset), so the asset list is
-// the ledger's value; the original bytes are kept where bytes are used.
+// mint field) to an asset list, as the ledger decodes it before protocol
+// version 9 (eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:311-326 and
+// 856-870, decodeMultiAsset and pruneZeroMultiAsset): each map built with
+// Map.fromList over the wire order, so a repeated policy keeps only its last
+// asset map and a repeated asset name its last quantity, then zero
+// quantities dropped and a policy left with none with them. From version 9
+// the ledger refuses a repeated key, a zero and an empty asset map
+// (Value.hs:317-332), so the list is the ledger's value in every era; the
+// original bytes are kept where bytes are used.
 export function decodeMultiAsset(node, signed = false) {
   if (node.mt !== 5) throw new CborError(`multi-asset: expected a map at byte ${node.s}`);
-  const out = [];
+  const policies = new Map();
   for (const [p, inner] of node.entries) {
     const policy = asBytes(p, 'policy id');
     if (policy.length !== 28) throw new CborError(`policy id of ${policy.length} bytes`);
     if (inner.mt !== 5) throw new CborError(`assets of a policy: expected a map at byte ${inner.s}`);
-    for (const [n, q] of inner.entries) {
-      const qty = signed ? asInt(q, 'quantity') : asUint(q, 'quantity');
-      if (qty !== 0n) out.push({ policy: policy.toString('hex'), name: asBytes(n, 'asset name').toString('hex'), qty });
-    }
+    const names = new Map();
+    for (const [n, q] of inner.entries) names.set(asBytes(n, 'asset name').toString('hex'), signed ? asInt(q, 'quantity') : asUint(q, 'quantity'));
+    policies.set(policy.toString('hex'), names);
   }
+  const out = [];
+  for (const [policy, names] of policies) for (const [name, qty] of names) if (qty !== 0n) out.push({ policy, name, qty });
   return sortAssets(out);
 }
 

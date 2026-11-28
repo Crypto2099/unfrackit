@@ -14,10 +14,14 @@
 //
 // The rebuild of one spend (rebuildSpend), assembled by the kit's replay
 // assembly (kit/replay.mjs assembleReplayOnce) at its least self-covering fee:
-// - the intent as every method of a replay receives it (withoutLeftovers):
+// - the intent as every method of a replay receives it (replayedIntent):
 //   without the network id and an auxiliary data holding no metadata and no
 //   script, which are habits of the observed builder and not parts of the
-//   spend;
+//   spend, and with every part in the form Conway's decoder accepts (an
+//   earlier era's empty field omitted, a repeated set element or map key
+//   written once, a zero quantity dropped, an address as the ledger stores
+//   it; kit/replay.mjs conwayForm), so the rebuild is a transaction a
+//   Conway node decodes;
 // - inputs: the observed wallet inputs, and the intent's fixed inputs;
 // - outputs: the requested outputs that are outputs of the observed
 //   transaction, as the intent carries them (raised where the history reader
@@ -43,10 +47,24 @@
 // against its window's share.
 //
 // Beside the check, each window records the distribution of the difference
-// with the observed builder's leftovers kept (the network id and an empty
-// auxiliary data, which the history file keeps), which separates the replay's
-// rule on leftovers from the kit's encodings, and the traits of the spends
-// outside 2% and of those more than 1% away.
+// with the observed builder's leftovers and pre-Conway shapes kept (the
+// network id, an empty auxiliary data and every part as its observed bytes,
+// which the history file keeps) and the bytes the history reader's ledger
+// view drops added back (repeated inputs, reference inputs and vkey
+// witnesses, and fields present and empty, which no part holds: the
+// intent's observed droppedBytes), which separates the replay's rules on
+// leftovers, on the ledger's view and on Conway's form from the kit's
+// encodings, and the traits of the spends outside 2% and of those more than
+// 1% away. Two kinds of removal make the rebuild smaller than the observed
+// transaction: the ledger's view (trait ledgerViewDropped) and the rewriting
+// into Conway's form (trait conwayFormRewritten). Both count against the main
+// comparison and neither against the kept one. The trait witnessDifference
+// is the kit's vkey witnesses less the wallet's on the wire, a repeated one
+// counted each time it appears. The trait collateralFields marks a
+// spend whose observed transaction carries a collateral input, a collateral
+// return or a total collateral as the ledger decoded it (the history reader's
+// collateral.observed): a collateral input field present and empty is not
+// one, as the ledger cannot tell it from an absent one.
 //
 // The results are counts and distributions per window: never a fee, a size
 // or an identifier of a spend.
@@ -57,7 +75,7 @@ import { readHistory } from '../state/history.mjs';
 import { utxoFromCbor, addressTextOf } from '../state/utxo.mjs';
 import { decodeOutputBytes } from '../history/output.mjs';
 import { sortAssets } from '../history/value.mjs';
-import { assembleReplayOnce, withoutLeftovers, emptyAuxiliaryData } from '../kit/replay.mjs';
+import { assembleReplayOnce, replayedIntent, conwayForm, emptyAuxiliaryData } from '../kit/replay.mjs';
 import { leastSelfCoveringFee } from '../kit/assemble.mjs';
 import { inspectTx } from '../kit/inspect.mjs';
 import { minFee } from '../kit/fee.mjs';
@@ -89,11 +107,11 @@ export class Apart extends Error {}
 export const runsScript = (intent) => intent.invalid !== null || !!(intent.fixed && intent.fixed.redeemers.length);
 
 // The parts the kit rebuilds a spend from: { intent, inputs, change,
-// mapFormChange }; with keepLeftovers, the intent keeps the network id and an
-// empty auxiliary data.
+// mapFormChange }; with keepLeftovers, the intent keeps the network id, an
+// empty auxiliary data and every part's observed bytes.
 export function rebuildParts(intent, { keepLeftovers = false } = {}) {
   const o = intent.observed;
-  const it = keepLeftovers ? intent : withoutLeftovers(intent);
+  const it = keepLeftovers ? intent : replayedIntent(intent);
   const requested = it.requested.filter((r) => !r.inflow);
   if (requested.some((r) => r.index === null)) throw new Apart('a requested output that is not an output of the transaction');
   const at = new Set(requested.map((r) => r.index));
@@ -110,42 +128,55 @@ export function rebuildParts(intent, { keepLeftovers = false } = {}) {
   return { intent: Object.freeze({ ...it, requested }), inputs, change, mapFormChange };
 }
 
+// The bytes of the observed transaction the ledger's view drops (the history
+// reader's droppedBytes; 0 for an intent that does not say), and the wallet's
+// vkey witnesses on the wire (the distinct ones for an intent that does not
+// say).
+const droppedOf = (o) => o.droppedBytes || 0;
+const wireWitnessesOf = (o) => (o.wireWalletWitnesses === undefined ? o.walletWitnesses.length : o.wireWalletWitnesses);
+
 // One spend rebuilt and compared. Throws Apart, or the kit's error, when the
 // kit cannot assemble it. { within, relative, bytes, kept: { within,
-// relative }, traits }, `kept` the same comparison with the leftovers kept.
+// relative, bytes }, traits }, `kept` the same comparison with the leftovers
+// and every part's observed bytes kept and the bytes the ledger's view drops
+// added back, so that it compares like with like.
 export function rebuildSpend(T, intent) {
   const o = intent.observed;
   const P = { minFeeA: o.minFeeA, minFeeB: o.minFeeB };
   const observed = minFee(P, o.size);
-  const once = (parts) => {
+  // `extra` bytes are counted in the rebuilt size and its fee.
+  const once = (parts, extra = 0) => {
     const at = (fee) => {
       const a = assembleReplayOnce(T, { intent: parts.intent, inputs: parts.inputs, change: parts.change, collateral: null, fee });
-      const size = inspectTx(a.bytes).size;
+      const size = inspectTx(a.bytes).size + extra;
       return { ok: true, fee, size, k: a.k, need: minFee(P, size) };
     };
     const r = leastSelfCoveringFee(at, minFee(P, 0));
     const rebuilt = minFee(P, r.size);
     return { within: within2(rebuilt, observed), relative: Number(rebuilt - observed) / Number(observed), bytes: r.size - o.size, k: r.k };
   };
+  const dropped = droppedOf(o);
   const parts = rebuildParts(intent);
   const r = once(parts);
-  const kept = parts.intent.fixed === intent.fixed ? r : once(rebuildParts(intent, { keepLeftovers: true }));
+  const kept = replayedIntent(intent) === intent && !dropped ? r : once(rebuildParts(intent, { keepLeftovers: true }), dropped);
   const f = intent.fixed;
   return {
     within: r.within,
     relative: r.relative,
     bytes: r.bytes,
-    kept: { within: kept.within, relative: kept.relative },
+    kept: { within: kept.within, relative: kept.relative, bytes: kept.bytes },
     traits: {
       type: intent.type,
       protocolMajor: o.protocolMajor,
-      witnessDifference: r.k - o.walletWitnesses.length,
+      witnessDifference: r.k - wireWitnessesOf(o),
       bootstrapWitnesses: !!(f && f.witnesses[2] !== undefined),
       nativeScripts: !!(f && f.witnesses[1] !== undefined),
       otherVkeyWitnesses: !!(f && f.witnesses[0] !== undefined),
       networkIdLeftOut: !!(f && f.body[15] !== undefined),
       emptyAuxiliaryDataLeftOut: !!(f && f.auxiliaryData && emptyAuxiliaryData(f.auxiliaryData)),
       mapFormChange: parts.mapFormChange > 0,
+      conwayFormRewritten: conwayForm(intent) !== intent,
+      ledgerViewDropped: dropped > 0,
       collateralFields: intent.collateral.observed !== null
     }
   };

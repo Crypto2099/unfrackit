@@ -43,7 +43,7 @@ import { RECORD_KINDS, KEY_FIELDS } from '../out/records.mjs';
 import { COLLATERAL_RULES } from '../replay/collateral.mjs';
 import { HISTORY_FORMAT } from '../state/history.mjs';
 import { intentFromHistory } from '../state/intent.mjs';
-import { withoutLeftovers } from '../kit/replay.mjs';
+import { replayedIntent } from '../kit/replay.mjs';
 import { normalizeParams, SYNTHETIC_PARAMS } from '../kit/params.mjs';
 import { depositParts } from './deposits.mjs';
 import { slopesOfPoints } from './slope.mjs';
@@ -208,7 +208,7 @@ export function parseHistoryFile(text, { analysisFreezeTx = null } = {}) {
   const intents = [];
   for (const e of lines.slice(1, -1)) {
     if (e.kind !== 'intent') continue;
-    const it = withoutLeftovers(intentFromHistory(e.intent));
+    const it = replayedIntent(intentFromHistory(e.intent));
     const d = it.fixed ? it.fixed.scriptFee + params.minFeeA * BigInt(it.fixed.fixedBytes) : 0n;
     // The deposits one by one; when they do not add up to the history reader's
     // total (a key deposit that differs from the header's), the total stands as

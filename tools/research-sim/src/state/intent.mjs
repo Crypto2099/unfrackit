@@ -30,7 +30,14 @@
 //              heldConsumed }
 //   burst      null or { id, parallel, index }
 //   observed   replay only: { tx, size, fee, epoch, protocolMajor, minFeeA,
-//              minFeeB, walletInputs, walletOutputs, walletWitnesses }
+//              minFeeB, droppedBytes, wireWalletWitnesses, walletInputs,
+//              walletOutputs, walletWitnesses }; droppedBytes the bytes of
+//              the transaction the ledger's view drops (repeated set elements
+//              and fields present and empty, history/rebuild.mjs
+//              droppedBytes), wireWalletWitnesses the wallet's vkey witnesses
+//              on the wire, repeats included. A history file writes them only
+//              where the view drops something, so a file without them, one
+//              written before them among it, reads as dropping nothing.
 //   classes    replay only: each asset's class, 'FT' or 'NFT'
 //   derived    replay only: null, or values the history reader derived from
 //              db-sync rather than from the transaction's bytes (a pool
@@ -130,6 +137,8 @@ export function intentFromHistory(j) {
       minFeeB: BigInt(j.observed.minFeeB),
       walletInputs: j.observed.walletInputs.map((x) => ({ ...x })),
       walletOutputs: j.observed.walletOutputs.map((x) => ({ ...x })),
+      droppedBytes: Number(j.observed.droppedBytes || 0),
+      wireWalletWitnesses: j.observed.wireWalletWitnesses === undefined ? (j.observed.walletWitnesses || []).length : Number(j.observed.wireWalletWitnesses),
       walletWitnesses: (j.observed.walletWitnesses || []).map((x) => ({ ...x }))
     },
     classes: j.classes ? { ...j.classes } : null,
