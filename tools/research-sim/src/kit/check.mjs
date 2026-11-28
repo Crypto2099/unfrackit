@@ -10,6 +10,11 @@
 // Utxo.hs:253, babbageUtxoValidation in eras/babbage/impl/src/Cardano/Ledger/
 // Babbage/Rules/Utxo.hs:340-427).
 //
+//   decode        the bytes decode (kit/inspect.mjs), and Conway's decoder
+//                 would accept them: no field present and empty, no repeated
+//                 set element or map key, no zero or empty multi-asset entry,
+//                 no certificate or address Conway cannot hold
+//                 (kit/conway.mjs); class other
 //   size          |tx| <= maxTxSize (eras/shelley/impl/src/Cardano/Ledger/
 //                 Shelley/Rules/Utxo.hs:570-585, validateMaxTxSizeUTxO), |tx|
 //                 the ledger's size (fee.mjs)
@@ -69,6 +74,7 @@ import { inspectTx } from './inspect.mjs';
 import { minFee, txScriptFee } from './fee.mjs';
 import { valueSize, assetMap, mergeAssets } from '../history/value.mjs';
 import { passMachineErrors } from './machine.mjs';
+import { conwayProblems } from './conway.mjs';
 
 export const CLASSES = Object.freeze({
   txSize: 'tx-size',
@@ -121,12 +127,17 @@ export function checkTx(bytes, ctx) {
   const failures = [];
   const fail = (check, cls, detail) => failures.push({ check, cls, detail });
   let t;
+  let conway;
   try {
     t = inspectTx(bytes);
+    // Inside the try: conwayProblems reads parts inspectTx does not (body
+    // field 4, witness-set keys 3, 6 and 7), so a malformed one fails here.
+    conway = conwayProblems(t.tx);
   } catch (e) {
     passMachineErrors(e);
     return { ok: false, failures: [{ check: 'decode', cls: CLASSES.other, detail: String(e.message || e) }], facts: null };
   }
+  if (conway.length) fail('decode', CLASSES.other, `Conway's decoder rejects it: ${conway.join('; ')}`);
   const p = ctx.params;
   const imp = { ...ZERO_IMPLICIT, ...(ctx.implicit || {}) };
   const scriptFee = txScriptFee(p, t.redeemers, ctx.refScriptBytes || 0);

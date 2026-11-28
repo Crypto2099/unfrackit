@@ -151,6 +151,10 @@
 // kit's checks say which (library.unpriced names the parts). When the
 // transaction then carries more vkey witnesses than the library priced,
 // library.unpriced names the observed ones.
+// The witnesses of the needed wallet keys none of the arm's inputs and
+// collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which
+// the library is told no more than of the observed ones, are named with
+// them.
 // Not replayable (the plan's refusal): body field 6, as for every adapter
 // (kit/replay.mjs replayRefusal); body field 15, which the library never
 // writes; a Byron address on a fixed input, from which addInput reads a
@@ -175,7 +179,7 @@ import { Transaction, NativeScriptFactory, utils as TU } from '@stricahq/typhonj
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, targetKey, syntheticVkeys, fixedInputValues } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, targetKey, syntheticVkeys, fixedInputValues } from '../kit/replay.mjs';
 import { blake2b256, blake2b224 } from '../history/blake2b.mjs';
 import { addressBytes } from '../history/address.mjs';
 import { decodeOutputBytes } from '../history/output.mjs';
@@ -931,6 +935,7 @@ export function buildTyphon(T, state, intent, params, opts, { name = 'typhon-lp'
   // vkey witnesses as observed, encoded by the library.
   const keys = replayWitnessKeys(f, { inputs: records, collateral: collateral ? [collateral] : [] });
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = f ? neededKeysBeyondInputs(f, { inputs: records, collateral: collateral ? [collateral] : [] }) : [];
   for (const w of [...syntheticVkeys(T, keys.size), ...others]) {
     const [vkey, sig] = decode(w).items;
     tx.addWitness({ publicKey: u8(asBytes(vkey, 'vkey')), signature: u8(asBytes(sig, 'signature')) });
@@ -947,7 +952,7 @@ export function buildTyphon(T, state, intent, params, opts, { name = 'typhon-lp'
   const size = inspectTx(bytes).size;
   const fee = tx.getFee();
   const scriptFee = f ? f.scriptFee : 0n;
-  const observedUnpriced = others.length > 0 && keys.size + others.length > priced;
+  const observedUnpriced = others.length + beyond.length > 0 && keys.size + others.length > priced;
   return {
     ok: true,
     kind: 'single',

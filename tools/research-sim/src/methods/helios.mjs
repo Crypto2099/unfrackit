@@ -62,6 +62,12 @@
 // credentials and the signers). The adapter adds one synthetic vkey witness per wallet key
 // (kit/replay.mjs replayWitnessKeys), then the intent's other vkey witnesses
 // as observed, through the library's addSignatures without verification.
+// When the transaction then carries more vkey witnesses than the library
+// priced, library.unpriced names the observed ones.
+// The witnesses of the needed wallet keys none of the arm's inputs and
+// collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which
+// the library is told no more than of the observed ones, are named with
+// them.
 //
 // Errors to failure classes (setting unclassified 'other' for the rest):
 //   InsufficientFundsError ("Insufficient funds error", the selector),
@@ -174,7 +180,7 @@ import { decodeUplcData, decodeUplcProgramV1FromCbor, decodeUplcProgramV2FromCbo
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, redeemerKey, targetKey, syntheticVkeys, fixedInputValues } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, redeemerKey, targetKey, syntheticVkeys, fixedInputValues } from '../kit/replay.mjs';
 import { blake2b224, blake2b256 } from '../history/blake2b.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { need } from '../kit/params.mjs';
@@ -581,6 +587,7 @@ export async function buildHelios(T, state, intent, params, opts, { name = 'heli
   // vkey witnesses as observed.
   const keys = replay ? replayWitnessKeys(f, { inputs, collateral: collateral ? [collateral] : [] }) : new Set(inputs.map((u) => u.cred));
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = replay && f ? neededKeysBeyondInputs(f, { inputs, collateral: collateral ? [collateral] : [] }) : [];
   try {
     tx.addSignatures([...syntheticVkeys(T, keys.size), ...others].map((x) => decodeSignature(x)), false);
   } catch (e) {
@@ -593,10 +600,11 @@ export async function buildHelios(T, state, intent, params, opts, { name = 'heli
   if (!replay) return { ok: true, kind: 'single', txs: [txRecord(bytes, walletRefs, fee, size, keys.size)] };
   const scriptFee = f ? f.scriptFee : 0n;
   // The keys the library priced a dummy signature for (Tx.js:149-165), read
-  // from its own count; the intent's other vkey witnesses are named unpriced
-  // when the transaction carries more.
+  // from its own count; the intent's other vkey witnesses, and the needed
+  // wallet keys none of the arm's inputs and collateral inputs pays, are
+  // named unpriced when the transaction carries more.
   const priced = tx.body.countUniqueSigners();
-  const observedUnpriced = others.length > 0 && keys.size + others.length > priced;
+  const observedUnpriced = others.length + beyond.length > 0 && keys.size + others.length > priced;
   return {
     ok: true,
     kind: 'single',

@@ -89,11 +89,17 @@
 //       vkeys: the transaction's vkey witnesses, each [vkey, signature] as
 //       bytes: one synthetic witness per wallet key (kit/replay.mjs
 //       replayWitnessKeys, syntheticVkeys), then the intent's other vkey
-//       witnesses as observed, the last `observed` of them. The helper
-//       writes them into the witness set of the transaction it last built, in
-//       its library's encoding, in place of any vkey witnesses it holds, and
-//       returns the transaction, with unpriced ['observed vkey witnesses']
-//       when they outnumber the witnesses its library's fee priced.
+//       witnesses as observed. observed: how many of them the observed
+//       transaction carried for parts other than the arm's inputs and
+//       collateral: the intent's other vkey witnesses and the needed wallet
+//       keys none of the arm's inputs and collateral inputs pays
+//       (kit/replay.mjs neededKeysBeyondInputs). The
+//       helper writes the vkeys into the witness set of the transaction it
+//       last built, in its library's encoding, in place of any vkey
+//       witnesses it holds, and returns the transaction, with unpriced
+//       ['observed vkey witnesses'] when `observed` is not 0 and they
+//       outnumber the witnesses its library's fee priced; no helper reads
+//       `observed` for anything else.
 //   response
 //     { id, ok: true, tx (hex), unpriced? [names] }
 //       unpriced: the parts the helper wrote on the transaction after its
@@ -134,7 +140,8 @@ import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLASSES } from '../kit/check.mjs';
 import { inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, replayWitnessKeys, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, fixedInputKeys, syntheticVkeys } from '../kit/replay.mjs';
+import { head } from '../history/cbor.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { paramsJson } from '../kit/params.mjs';
 import { addressBytes } from '../history/address.mjs';
@@ -355,7 +362,9 @@ export function spendTime(state, intent) {
 }
 
 // The build request of one spend (schema 1).
-export function buildRequest(proc, { library, state, intent, params, opts, pool, collateral, seeded }) {
+// `witnesses`, when given, stands for the intent's fixed witness-set entries
+// (helperMethod pricesObserved).
+export function buildRequest(proc, { library, state, intent, params, opts, pool, collateral, seeded, witnesses = null }) {
   const utxos = pool.map((u) => {
     if (proc.sent.get(u.ref) === u.cbor) return { ref: u.ref };
     proc.sent.set(u.ref, u.cbor);
@@ -379,10 +388,29 @@ export function buildRequest(proc, { library, state, intent, params, opts, pool,
       source: intent.source === undefined ? null : intent.source,
       collateralRequired: !!(intent.collateral && intent.collateral.required),
       implicit: plain(intent.implicit || null),
-      fixed: f ? plain({ inputs: f.inputs, referenceInputs: f.referenceInputs, body: f.body, witnesses: f.witnesses, redeemers: f.redeemers, auxiliaryData: f.auxiliaryData, scriptFee: f.scriptFee, fixedBytes: f.fixedBytes, refScriptBytes: f.refScriptBytes }) : null
+      fixed: f ? plain({ inputs: f.inputs, referenceInputs: f.referenceInputs, body: f.body, witnesses: witnesses || f.witnesses, redeemers: f.redeemers, auxiliaryData: f.auxiliaryData, scriptFee: f.scriptFee, fixedBytes: f.fixedBytes, refScriptBytes: f.refScriptBytes }) : null
     },
     collateral: collateral ? { ref: collateral.ref, cbor: collateral.cbor } : null
   };
+}
+
+// The fixed witness-set entries a library that prices the other vkey
+// witnesses as signers is sent (helperMethod pricesObserved): the intent's,
+// with one placeholder vkey witness after the observed ones per needed
+// wallet key that the library does not count by itself, which counts the
+// keys of every input and collateral input and the required signers no
+// observed witness signs (helpers/jvm Ccl.scala, the priced count and the
+// signers beyond the inputs): the keys no fixed input, the collateral set
+// aside or a required signer accounts for. The intent's own entries when
+// there is none.
+function toldWitnesses(T, f, collateral) {
+  if (!f) return null;
+  const signers = new Set(requiredSigners(f));
+  const fixedKeys = [...fixedInputKeys(f)].map((cred) => ({ cred }));
+  const extra = neededKeysBeyondInputs(f, { inputs: fixedKeys, collateral: collateral ? [collateral] : [] }).filter((h) => !signers.has(h));
+  if (!extra.length) return null;
+  const items = [...(f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : []), ...syntheticVkeys(T, extra.length)];
+  return { ...f.witnesses, 0: Buffer.concat([head(4, items.length), ...items]).toString('hex') };
 }
 
 // A helper method, with the treatment T (the layout change and the synthetic
@@ -398,7 +426,19 @@ export function buildRequest(proc, { library, state, intent, params, opts, pool,
 //   ownCollateral  true for a library that chooses its own collateral and
 //               cannot be given one (contract.mjs OWN_COLLATERAL_METHODS): the
 //               engine sets nothing aside and the helper is sent none
-export function helperMethod(T, { name, version, deterministic, seeded, library, coverage, classify, process: spec, refused, ownCollateral = false }) {
+//   pricesObserved  true for a helper whose library's fee prices the build
+//               request's other vkey witnesses (fixed.witnesses[0]) as
+//               signers and writes none of them (cardano-client-lib's
+//               additionalSignersCount, helpers/jvm Ccl.scala): the request
+//               then also carries one placeholder witness (kit/replay.mjs
+//               syntheticVkeys) per needed wallet key that no fixed input,
+//               collateral input or required signer accounts for
+//               (neededKeysBeyondInputs), so that the library is told of
+//               those keys as of the intent's other vkey witnesses. The
+//               library's own inputs are chosen in the build, so a key one of
+//               them also pays is counted twice, as a required signer at such
+//               a key is
+export function helperMethod(T, { name, version, deterministic, seeded, library, coverage, classify, process: spec, refused, ownCollateral = false, pricesObserved = false }) {
   return {
     name,
     version,
@@ -420,7 +460,7 @@ export function helperMethod(T, { name, version, deterministic, seeded, library,
       const fixedRefs = new Set(f ? f.inputs.map((x) => x.ref) : []);
       const pool = inputOrder(state).filter((u) => !fixedRefs.has(u.ref));
       const proc = helperProcess(spec);
-      const r = await proc.request(buildRequest(proc, { library, state, intent, params, opts, pool, collateral, seeded: seeded && !deterministic }));
+      const r = await proc.request(buildRequest(proc, { library, state, intent, params, opts, pool, collateral, seeded: seeded && !deterministic, witnesses: pricesObserved ? toldWitnesses(T, f, collateral) : null }));
       // The collateral a library that chooses its own wrote: its inputs, total
       // and return, which the layout change keeps as the library wrote them
       // (as methods/lucid.mjs layoutOnLibraryInputs does).
@@ -467,10 +507,12 @@ export function helperMethod(T, { name, version, deterministic, seeded, library,
       // other vkey witnesses as observed, written by the helper.
       const own = ownCollateral ? ownCollateralOf(built) : null;
       if (own && own.failure) return own.failure;
-      const keys = replayWitnessKeys(f, { inputs, collateral: own ? own.utxos : collateral ? [collateral] : [] });
+      const usedCollateral = own ? own.utxos : collateral ? [collateral] : [];
+      const keys = replayWitnessKeys(f, { inputs, collateral: usedCollateral });
       const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+      const beyond = f ? neededKeysBeyondInputs(f, { inputs, collateral: usedCollateral }) : [];
       const vkeys = [...syntheticVkeys(T, keys.size), ...others].map((b) => Buffer.from(b).toString('hex'));
-      const w = await proc.request({ op: 'witness', vkeys, observed: others.length });
+      const w = await proc.request({ op: 'witness', vkeys, observed: others.length + beyond.length });
       if (!w.ok || typeof w.tx !== 'string' || !/^[0-9a-f]+$/.test(w.tx)) throw proc.error(`did not write the witnesses: ${w.ok ? 'no transaction bytes' : w.error}`);
       const tx = inspectTx(w.tx);
       const unpriced = [...(Array.isArray(r.unpriced) ? r.unpriced : []), ...(Array.isArray(w.unpriced) ? w.unpriced : [])];

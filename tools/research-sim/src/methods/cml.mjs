@@ -190,7 +190,11 @@
 // witnesses and bootstrap witnesses, other datums, a script data hash CML did
 // not write, and reference-script bytes CML does not count) are named in
 // library.unpriced when the transaction outgrew the one CML priced, or, for
-// reference scripts, when CML counts fewer bytes than the intent's.
+// reference scripts, when CML counts fewer bytes than the intent's. The
+// witnesses of the needed wallet keys none of the arm's inputs and collateral
+// inputs pays (kit/replay.mjs neededKeysBeyondInputs), which CML counts only
+// where it reads the part that needs one, are named with the
+// observed vkey witnesses.
 //
 // Not replayable for CML (a part it has no way to express): body field 6
 // (kit/replay.mjs replayRefusal); a deposit or refund CML counts differently
@@ -215,7 +219,7 @@ import { passMachineErrors } from '../kit/machine.mjs';
 import { buildWithChange } from './change.mjs';
 import { inputOrder, recordsOf, refuseUncovered, REPLAY_COVERAGE, errorText, txRecord } from './library.mjs';
 import { inspectTx, unspentOutputParts } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, intentScripts, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, intentScripts, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
 import { NOT_REPLAYABLE } from './contract.mjs';
 import { totalCollateralFor } from '../replay/collateral.mjs';
 import { minFee } from '../kit/fee.mjs';
@@ -711,7 +715,7 @@ function cmlReplay(strategy, T, state, intent, params, opts) {
     const bytes = Buffer.from(tx.to_cbor_bytes()).toString('hex');
     const size = inspectTx(bytes).size;
     if (f && bytes.length / 2 > priced) {
-      if (f.witnesses[0] !== undefined) unpriced.push('observed vkey witnesses');
+      if (f.witnesses[0] !== undefined || neededKeysBeyondInputs(f, { inputs, collateral: collateral ? [collateral] : [] }).length) unpriced.push('observed vkey witnesses');
       if (f.witnesses[2] !== undefined) unpriced.push('observed bootstrap witnesses');
       if (extraDatums.length) unpriced.push('other datums');
     }

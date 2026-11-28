@@ -103,7 +103,11 @@
 // no vkey witness; the adapter writes one synthetic vkey witness per wallet
 // key (kit/replay.mjs replayWitnessKeys), then the intent's other vkey
 // witnesses as observed, through the library's types (the entry's
-// withVkeys), and checks that the body did not change.
+// withVkeys), and checks that the body did not change. library.unpriced names
+// the observed vkey witnesses whenever the intent carries any, or the
+// transaction carries a witness of a needed wallet key none of the arm's
+// inputs and collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs):
+// the balancer is told of neither.
 //
 // Errors to failure classes (setting unclassified 'other' for the rest), by
 // the balancer error's constructor (Error.purs:82-96):
@@ -148,7 +152,7 @@ import { fileURLToPath } from 'node:url';
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { unspentOutputParts, inspectTx } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, replayWitnessKeys, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
+import { replayRefusal, listItems, replayWitnessKeys, neededKeysBeyondInputs, redeemerKey, targetKey, syntheticVkeys } from '../kit/replay.mjs';
 import { minFee } from '../kit/fee.mjs';
 import { need } from '../kit/params.mjs';
 import { redeemerTargets } from '../history/tx.mjs';
@@ -413,6 +417,7 @@ export async function buildCtl(T, state, intent, params, opts, { name = 'ctl-rrr
   // vkey witnesses as observed.
   const keys = replayWitnessKeys(f, { inputs, collateral: collateral && built.collateralInputs.length ? [collateral] : [] });
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = f ? neededKeysBeyondInputs(f, { inputs, collateral: collateral && built.collateralInputs.length ? [collateral] : [] }) : [];
   const vkeys = [...syntheticVkeys(T, keys.size), ...others].map((b) => Buffer.from(b).toString('hex'));
   const bytes = C.lib.withVkeys(res.tx)(vkeys);
   if (!bytes) throw new Error(`${name}: the library's transaction or a vkey witness cannot be decoded`);
@@ -422,7 +427,7 @@ export async function buildCtl(T, state, intent, params, opts, { name = 'ctl-rrr
     ok: true,
     kind: 'single',
     txs: [txRecord(bytes, walletRefs, t.fee, t.size, keys.size)],
-    library: { draws: used, fee: t.fee, finalMinFee: minFee(params, t.size, f ? f.scriptFee : 0n), unpriced: others.length ? ['observed vkey witnesses'] : [] }
+    library: { draws: used, fee: t.fee, finalMinFee: minFee(params, t.size, f ? f.scriptFee : 0n), unpriced: others.length + beyond.length ? ['observed vkey witnesses'] : [] }
   };
 }
 

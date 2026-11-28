@@ -21,7 +21,12 @@
 //              referenceInputs [{ ref, cbor }], body { <field>: cbor },
 //              witnesses { <key>: cbor }, redeemers [{ tag, target, data,
 //              exUnits }], auxiliaryData, scriptFee, fixedBytes,
-//              refScriptBytes }; body field and witness-set key numbers are
+//              refScriptBytes, neededWalletKeys? }; neededWalletKeys (absent
+//              when there are none) the wallet's payment keys the observed
+//              transaction needed a witness for whatever its wallet inputs,
+//              which every arm witnesses (history/intent.mjs: no witness by
+//              a wallet payment key is a fixed part); body field and
+//              witness-set key numbers are
 //              the Conway CDDL's (IntersectMBO/cardano-ledger at
 //              391db20866113f08bc6317cb5c341304365986c6,
 //              eras/conway/impl/cddl/data/conway.cddl:107-128, :760-771)
@@ -30,7 +35,15 @@
 //              heldConsumed }
 //   burst      null or { id, parallel, index }
 //   observed   replay only: { tx, size, fee, epoch, protocolMajor, minFeeA,
-//              minFeeB, walletInputs, walletOutputs, walletWitnesses }
+//              minFeeB, droppedBytes, wireWalletWitnesses, walletInputs,
+//              walletOutputs, walletWitnesses }; walletWitnesses the vkey
+//              witnesses by the wallet's payment keys; droppedBytes the bytes of
+//              the transaction the ledger's view drops (repeated set elements
+//              and fields present and empty, history/rebuild.mjs
+//              droppedBytes), wireWalletWitnesses the wallet's vkey witnesses
+//              on the wire, repeats included. A history file writes them only
+//              where the view drops something, so a file without them, one
+//              written before them among it, reads as dropping nothing.
 //   classes    replay only: each asset's class, 'FT' or 'NFT'
 //   derived    replay only: null, or values the history reader derived from
 //              db-sync rather than from the transaction's bytes (a pool
@@ -77,6 +90,12 @@ export function batteryIntent({ id, source = 'battery', type, requested, meta = 
   });
 }
 
+// The needed wallet keys as written: distinct key hashes, 28 bytes of hex.
+function keyList(id, keys) {
+  if (!Array.isArray(keys) || keys.some((h) => typeof h !== 'string' || !/^[0-9a-f]{56}$/.test(h)) || new Set(keys).size !== keys.length) throw new TypeError(`history intent ${id}: neededWalletKeys is not a list of distinct key hashes`);
+  return [...keys];
+}
+
 // An intent as the history reader writes it (history/intent.mjs), amounts as
 // decimal strings, read into the simulator's form. Every field the reader
 // writes is kept.
@@ -93,7 +112,8 @@ export function intentFromHistory(j) {
         auxiliaryData: j.fixed.auxiliaryData,
         scriptFee: BigInt(j.fixed.scriptFee),
         fixedBytes: Number(j.fixed.fixedBytes),
-        refScriptBytes: Number(j.fixed.refScriptBytes || 0)
+        refScriptBytes: Number(j.fixed.refScriptBytes || 0),
+        ...(j.fixed.neededWalletKeys ? { neededWalletKeys: keyList(j.id, j.fixed.neededWalletKeys) } : {})
       }
     : null;
   return deepFreeze({
@@ -130,6 +150,8 @@ export function intentFromHistory(j) {
       minFeeB: BigInt(j.observed.minFeeB),
       walletInputs: j.observed.walletInputs.map((x) => ({ ...x })),
       walletOutputs: j.observed.walletOutputs.map((x) => ({ ...x })),
+      droppedBytes: Number(j.observed.droppedBytes || 0),
+      wireWalletWitnesses: j.observed.wireWalletWitnesses === undefined ? (j.observed.walletWitnesses || []).length : Number(j.observed.wireWalletWitnesses),
       walletWitnesses: (j.observed.walletWitnesses || []).map((x) => ({ ...x }))
     },
     classes: j.classes ? { ...j.classes } : null,

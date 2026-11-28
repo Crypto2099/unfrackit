@@ -57,7 +57,7 @@ import { spendEvent, timeOf, IntentCheck } from './intent.mjs';
 // `capped` as a wallet flag). A null or absent column reads as false.
 export const DRAW_FLAGS = ['fragmented', 'franken_any', 'franken_no_cospend', 'unfrackit_user', 'evolution_tidied', 'prior_treated'];
 
-export const FORMAT = 'unfrackit-research-sim history 4';
+export const FORMAT = 'unfrackit-research-sim history 5';
 const BUNDLE_BATCH = 400;
 
 export function bursts(spends, settings) {
@@ -191,6 +191,19 @@ export function drawEnd(draw, windowIds, windowHi) {
   return historyHi;
 }
 
+// The wallet's payment keys: the key payment credentials of every output its
+// life holds (every output at its stake credential up to the snapshot, as
+// wallet.mjs loadLife reads them, an output at a pointer address db-sync ties
+// to the stake credential among them), franken-flagged ones left out, as a
+// Set of key hashes (hex). Every UTxO an arm holds and is not held, and so
+// every input and collateral an arm writes, is at one of them
+// (history/intent.mjs keeps no witness by one as a fixed part). A
+// franken-flagged key is another wallet's under this stake credential: its
+// outputs are held, no arm spends them, and its witness is another party's.
+export function walletPaymentKeys(life, franken) {
+  return new Set(life.filter((r) => !r.scriptPay && r.paymentCred && !franken.has(r.paymentCred)).map((r) => r.paymentCred));
+}
+
 // w: { saId, frame, window: { first, last, lo, hi }, snapshot: { block, tx }, split, sample, draw, franken (Set) or null }
 export async function walletHistory(ctx, w, out) {
   const { saId } = w;
@@ -241,7 +254,8 @@ export async function walletHistory(ctx, w, out) {
 
   const holdStart = holdingsOf(startRows);
   const holdEnd = holdingsOf(endRows);
-  const wctx = { saId, franken, holdStart, holdEnd, holdBefore: (txId) => holdingsOf(aliveAt(life, txId - 1)) };
+  const paymentKeys = walletPaymentKeys(life, franken);
+  const wctx = { saId, franken, holdStart, holdEnd, holdBefore: (txId) => holdingsOf(aliveAt(life, txId - 1)), paymentKeys };
 
   const events = [];
   const spends = [];

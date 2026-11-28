@@ -78,7 +78,14 @@
 // Witnesses: neither library writes a vkey witness here; the bridge has the
 // helper write one synthetic witness per wallet key, then the intent's other
 // vkey witnesses as observed, into the transaction in the library's own
-// encoding.
+// encoding. cardano-client-lib is told of the intent's other vkey witnesses,
+// its required signers none of them signs, and the needed wallet keys no
+// fixed input, collateral input or required signer accounts for, through
+// additionalSignersCount (the helper's Ccl.scala counts the build request's
+// fixed.witnesses[0], to which the bridge adds a placeholder per such key:
+// helper.mjs pricesObserved). Scalus is told of none of them; its fee prices
+// the signers it counts itself, and the response names the observed vkey
+// witnesses unpriced when the transaction carries more.
 
 import { CLASSES } from '../kit/check.mjs';
 import { REPLAY_COVERAGE } from './library.mjs';
@@ -153,6 +160,7 @@ export function cclMethod(T) {
     deterministic: true,
     seeded: true,
     library: 'ccl',
+    pricesObserved: true,
     coverage: REPLAY_COVERAGE.ccl,
     classify: classOfCclError,
     refused: 'the cardano-client-lib baseline takes its own change or the layout change only',

@@ -19,6 +19,7 @@
 
 import { decode, raw, asBytes, asUint, head, encArray, encBytes, encUint, encMap, encTag, CborError } from './cbor.mjs';
 import { decodeValue, encodeValue } from './value.mjs';
+import { storedAddress } from './address.mjs';
 
 // The reference-script size the Conway fee rule counts: the script's original
 // bytes (cardano-ledger, eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:
@@ -50,14 +51,16 @@ function datumOption(buf, node) {
   throw new CborError(`datum_option: unknown kind ${kind}`);
 }
 
-// An output node of `buf` to { form, address, coin, assets, datum, scriptRef }.
+// An output node of `buf` to { form, address, coin, assets, datum, scriptRef }:
+// the address as the ledger stores it (address.mjs storedAddress) and the
+// value as it decodes it (value.mjs decodeMultiAsset).
 export function decodeOutput(buf, node) {
   if (node.mt === 4) {
     if (node.items.length < 2 || node.items.length > 3) throw new CborError(`output: array of ${node.items.length}`);
     const v = decodeValue(node.items[1]);
     return {
       form: 'array',
-      address: asBytes(node.items[0], 'address'),
+      address: storedAddress(asBytes(node.items[0], 'address')),
       coin: v.coin,
       assets: v.assets,
       datum: node.items.length === 3 ? { kind: 'hash', hash: asBytes(node.items[2], 'datum hash').toString('hex') } : null,
@@ -71,7 +74,7 @@ export function decodeOutput(buf, node) {
     const v = decodeValue(f.get(1));
     return {
       form: 'map',
-      address: asBytes(f.get(0), 'address'),
+      address: storedAddress(asBytes(f.get(0), 'address')),
       coin: v.coin,
       assets: v.assets,
       datum: f.has(2) ? datumOption(buf, f.get(2)) : null,

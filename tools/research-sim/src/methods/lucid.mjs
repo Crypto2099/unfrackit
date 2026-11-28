@@ -149,7 +149,7 @@ import { Lucid, CML, coreToUtxo, coreToTxOutput, credentialToRewardAddress, slot
 import { CLASSES } from '../kit/check.mjs';
 import { passMachineErrors } from '../kit/machine.mjs';
 import { inspectTx, unspentOutputParts } from '../kit/inspect.mjs';
-import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, syntheticVkeys, intentScripts, targetKey } from '../kit/replay.mjs';
+import { replayRefusal, listItems, requiredSigners, replayWitnessKeys, neededKeysBeyondInputs, syntheticVkeys, intentScripts, targetKey } from '../kit/replay.mjs';
 import { decode, raw, asUint, asBytes, head, encUint } from '../history/cbor.mjs';
 import { blake2b256 } from '../history/blake2b.mjs';
 import { decodeTx, redeemers as txRedeemers, redeemerTargets } from '../history/tx.mjs';
@@ -698,6 +698,7 @@ export async function buildLucid(state, intent, params, opts, { name = 'lucid-lf
   const collateral = own.utxos;
   const keys = replay ? replayWitnessKeys(f, { inputs, collateral }) : new Set(inputs.map((u) => u.cred));
   const others = f && f.witnesses[0] !== undefined ? listItems(f.witnesses[0]) : [];
+  const beyond = replay && f ? neededKeysBeyondInputs(f, { inputs, collateral }) : [];
   const bootstraps = f && f.witnesses[2] !== undefined ? listItems(f.witnesses[2]) : [];
   let bytes;
   try {
@@ -714,8 +715,11 @@ export async function buildLucid(state, intent, params, opts, { name = 'lucid-lf
   // The intent's other vkey witnesses as observed, written after the library
   // priced the transaction, are named unpriced when its fee falls short of
   // the signed transaction's minimum (the library prices a fake witness for
-  // each key its builder counts, which need not include them all).
-  const observedUnpriced = others.length > 0 && t.fee < minFee(params, signedTx.size, scriptFee);
+  // each key its builder counts, which need not include them all), and so
+  // are the witnesses of the needed wallet keys none of the arm's inputs and
+  // collateral inputs pays (kit/replay.mjs neededKeysBeyondInputs), of which
+  // the library is told no more than of the observed ones.
+  const observedUnpriced = others.length + beyond.length > 0 && t.fee < minFee(params, signedTx.size, scriptFee);
   return {
     ok: true,
     kind: 'single',

@@ -9,13 +9,16 @@
 // eras/conway/impl/cddl/data/conway.cddl: transaction 16-17, body 107-128,
 // witness set 760-771, redeemers 785-805).
 //
-// The intent is the one every method receives (withoutLeftovers below): the
+// The intent is the one every method receives (replayedIntent below): the
 // network id and an auxiliary data holding no metadata and no script are left
-// out of it.
+// out of it, and every part is in a form Conway's decoder accepts.
 //
 // The module also holds the replay helpers every adapter shares: an intent's
 // list items (listItems), its required signers (requiredSigners), the keys of
-// its fixed vkey witnesses (fixedWitnessKeys), the wallet keys a replayed
+// its fixed vkey witnesses (fixedWitnessKeys), its needed wallet keys
+// (neededWalletKeys) and those none of an arm's inputs pays
+// (neededKeysBeyondInputs), the keys of its fixed inputs (fixedInputKeys),
+// the wallet keys a replayed
 // transaction is witnessed for (replayWitnessKeys), the scripts it holds
 // (intentScripts) and a redeemer's target as a key (redeemerKey, targetKey);
 // and the comparison the engine makes of every built transaction's redeemers
@@ -43,14 +46,16 @@
 //   13, 16, 17  the arm's collateral input, its return output and the total
 //       collateral
 //   18  reference inputs, the intent's, sorted, as a tagged set
-// Body field 6 (protocol parameter updates) cannot appear in a Conway
-// transaction, so an intent carrying it is not replayable.
+// Body field 6 (protocol parameter updates), a certificate of kind 5 or 6 and
+// a certificate listed twice cannot appear in a Conway transaction, so an
+// intent carrying one is not replayable (replayRefusal).
 //
 // Witness set:
 //   0   synthetic vkey witnesses, one per distinct payment key among the wallet
-//       inputs, the wallet's held fixed inputs and the collateral input, and
-//       one per required signer (body field 14) the intent's fixed witnesses
-//       hold no witness for (replayWitnessKeys)
+//       inputs, the wallet's held fixed inputs, the collateral input and the
+//       intent's needed wallet keys, and one per required signer (body field
+//       14) the intent's fixed witnesses hold no witness for
+//       (replayWitnessKeys)
 //       (state/utxo.mjs: real public keys from fixed seeds and fixed
 //       signatures, 101 bytes each as real ones, the treatment's
 //       build.mjs makeWitnessSet), then the intent's other vkey witnesses as
@@ -62,14 +67,15 @@
 // The transaction is [body, witness set, true, auxiliary data or null].
 
 import { blake2b256, blake2b224 } from '../history/blake2b.mjs';
-import { decode, raw, head, encUint, encBytes, encArray, encTag, asBytes, TRUE, NULL } from '../history/cbor.mjs';
+import { decode, raw, head, headSize, encUint, encBytes, encArray, encTag, asBytes, valueBytes, setItems, TRUE, NULL } from '../history/cbor.mjs';
 import { encodeOutput } from '../history/output.mjs';
-import { addressBytes } from '../history/address.mjs';
-import { redeemerTargets, redeemers as txRedeemers, certificates as txCertificates } from '../history/tx.mjs';
+import { addressBytes, conwayAddress } from '../history/address.mjs';
+import { redeemerTargets, redeemers as txRedeemers, certificates as txCertificates, distinct, lastOfEach } from '../history/tx.mjs';
 import { unspentOutputParts, inspectTx } from './inspect.mjs';
 import { minFee } from './fee.mjs';
 import { leastSelfCoveringFee } from './assemble.mjs';
 import { outputMinimum, CLASSES } from './check.mjs';
+import { poolOwners, certificateKey } from './conway.mjs';
 import { totalCollateralFor } from '../replay/collateral.mjs';
 import { cmpRef } from '../state/state.mjs';
 import { NOT_REPLAYABLE } from '../methods/contract.mjs';
@@ -121,20 +127,28 @@ export function listItems(hexOrBuf) {
   return arr.items.map((x) => Buffer.from(raw(b, x)));
 }
 
-// The redeemers' bytes with each spend redeemer's index recomputed.
+// The redeemers' bytes with each spend redeemer's index recomputed. The
+// intent holds one redeemer per pointer, the one the ledger's decoder keeps
+// (the last on the wire, history/tx.mjs redeemers); the bytes may repeat a
+// pointer, which Conway's decoder accepts, and each repeat takes the index of
+// the redeemer it repeats.
 function redeemerBytes(fixed, sortedInputs) {
   const original = Buffer.from(fixed.witnesses[5], 'hex');
   const n = decode(original);
   const place = new Map(sortedInputs.map((r, i) => [r, i]));
+  const pointers = n.mt === 4 ? n.items.map((it) => `${it.items[0].value}:${it.items[1].value}`) : n.mt === 5 ? n.entries.map(([k]) => `${k.items[0].value}:${k.items[1].value}`) : [];
+  const kept = lastOfEach(pointers.map((p, i) => ({ p, i })), (x) => x.p);
+  if (kept.length !== fixed.redeemers.length && pointers.length !== fixed.redeemers.length) throw new Error('the redeemers differ from their parsed list');
+  const intentOf = new Map(kept.map((x, j) => [x.p, fixed.redeemers[j]]));
+  const redeemerAt = (i) => (pointers.length === fixed.redeemers.length ? fixed.redeemers[i] : intentOf.get(pointers[i]));
   const newIndex = (i, oldIndex) => {
-    const r = fixed.redeemers[i];
+    const r = redeemerAt(i);
     if (r.tag !== 0) return oldIndex;
     const p = place.get(r.target.ref);
     if (p === undefined) throw new Error(`a spend redeemer's target ${r.target.ref} is not an input`);
     return p;
   };
   if (n.mt === 4) {
-    if (n.items.length !== fixed.redeemers.length) throw new Error('the redeemers differ from their parsed list');
     const items = n.items.map((it, i) => {
       const [tag, idx, data, exu] = it.items;
       return encArray([raw(original, tag), encUint(newIndex(i, Number(idx.value))), raw(original, data), raw(original, exu)]);
@@ -143,7 +157,6 @@ function redeemerBytes(fixed, sortedInputs) {
     return Buffer.concat([original.subarray(n.s, n.items.length ? n.items[0].s : n.e - close.length), ...items, close]);
   }
   if (n.mt === 5) {
-    if (n.entries.length !== fixed.redeemers.length) throw new Error('the redeemers differ from their parsed list');
     const pairs = n.entries.map(([k, v], i) => [encArray([raw(original, k.items[0]), encUint(newIndex(i, Number(k.items[1].value)))]), raw(original, v)]);
     const close = n.indefinite ? Buffer.from([0xff]) : Buffer.alloc(0);
     const first = n.entries.length ? n.entries[0][0].s : n.e - close.length;
@@ -181,25 +194,65 @@ export function fixedWitnessKeys(fixed) {
   }));
 }
 
+// The wallet's payment keys the observed transaction needed a witness for
+// whatever its wallet inputs (history/intent.mjs), which every arm
+// witnesses: an array of key hashes (hex), empty for an intent with none.
+export const neededWalletKeys = (fixed) => (fixed && fixed.neededWalletKeys) || [];
+
 // The wallet's payment keys a replayed transaction carries a synthetic vkey
 // witness for, the count every replay assembles with: the credentials of the
 // wallet inputs, the wallet keys of the held fixed inputs, the credentials of
-// the collateral inputs, and the required signers (body field 14) the
-// intent's fixed witnesses hold no witness for. The history reader keeps as
-// fixed only the witnesses of keys other than those of the wallet inputs the
-// observed transaction spent (history/intent.mjs), so a required signer
-// without one was signed by a wallet key, and the ledger needs its witness
-// whichever inputs the arm chooses (kit/check.mjs, witnesses). The caller
-// names the collateral inputs (the UTxO the engine set aside, or the
-// collateral a library chose itself); a collateral that is one of the
-// intent's fixed inputs (`fixedInput`) adds none, its key being the input's.
-// A Set of key hashes (hex).
+// the collateral inputs, the intent's needed wallet keys, and the required
+// signers (body field 14) the intent's fixed witnesses hold no witness for.
+// The history reader keeps no witness by a wallet payment key as a fixed
+// part (history/intent.mjs), so none of these keys has a fixed witness: the
+// transaction carries one witness for each, and the ledger needs each one
+// (kit/check.mjs, witnesses). A required signer without a fixed witness was
+// signed by a wallet key, and the ledger needs its witness whichever inputs
+// the arm chooses. The caller names the collateral inputs (the UTxO the
+// engine set aside, or the collateral a library chose itself); a collateral
+// that is one of the intent's fixed inputs (`fixedInput`) adds none, its key
+// being the input's. A Set of key hashes (hex).
 export function replayWitnessKeys(fixed, { inputs, collateral = [] }) {
   const keys = new Set(inputs.map((u) => u.cred));
   if (fixed) for (const x of fixed.inputs) if (x.walletKey) keys.add(x.walletKey);
   for (const u of collateral) if (!u.fixedInput) keys.add(u.cred);
+  for (const h of neededWalletKeys(fixed)) keys.add(h);
   const signed = fixedWitnessKeys(fixed);
   for (const h of requiredSigners(fixed)) if (!signed.has(h)) keys.add(h);
+  return keys;
+}
+
+// The intent's needed wallet keys that none of the arm's inputs and
+// collateral inputs pays: those an arm's transaction carries a witness for
+// because of the fixed parts alone. They are, for a library, the same kind of
+// part as the intent's other vkey witnesses (a library counts one only where
+// it reads the part that needs it: a required signer, a withdrawal's or
+// certificate's credential, a voter, a native script, a fixed input): an
+// adapter that tells its library of those tells it of these, and an adapter
+// whose library is told of neither names both, as the observed vkey
+// witnesses, among the parts the library did not price when the transaction
+// carries more vkey witnesses than the library priced. `inputs` and
+// `collateral` are the arm's records ({ cred }). An array of key hashes
+// (hex), in the intent's order.
+export function neededKeysBeyondInputs(fixed, { inputs = [], collateral = [] } = {}) {
+  const needed = neededWalletKeys(fixed);
+  if (!needed.length) return [];
+  const covered = new Set([...inputs, ...collateral].map((u) => u.cred));
+  return needed.filter((h) => !covered.has(h));
+}
+
+// The payment keys of the intent's fixed inputs, as a Set of key hashes
+// (hex): a held wallet input's wallet key, and the key of every other fixed
+// input at a key address.
+export function fixedInputKeys(fixed) {
+  const keys = new Set();
+  if (!fixed) return keys;
+  for (const x of fixed.inputs) {
+    if (x.walletKey) keys.add(x.walletKey);
+    const p = unspentOutputParts(x.cbor);
+    if (p.addr.paymentKind === 'key') keys.add(p.addr.payment);
+  }
   return keys;
 }
 
@@ -326,10 +379,10 @@ export function missingRedeemers(intent, tx) {
 // the array [metadata, native scripts], or the tag-259 map of metadata and
 // script lists), with its hash (body field 7). The replay engine leaves them
 // out of every intent before any method, feasibility test or check sees it
-// (replay/engine.mjs), so no method's transaction carries them unless its
-// library writes them itself. The history file keeps them, and the reader's
-// rebuild check (history/rebuild.mjs) rebuilds the observed transaction with
-// them.
+// (replay/engine.mjs, through replayedIntent), so no method's transaction
+// carries them unless its library writes them itself. The history file keeps
+// them, and the reader's rebuild check (history/rebuild.mjs) rebuilds the
+// observed transaction with them.
 
 // Whether an auxiliary data (hex) holds no metadata entry and no script.
 export function emptyAuxiliaryData(hexValue) {
@@ -371,11 +424,280 @@ export function withoutLeftovers(intent) {
   return out;
 }
 
-// Why the kit cannot assemble an intent's transaction, or null when it can.
+// The intent in the form Conway's decoder accepts (kit/conway.mjs), the same
+// object when it is already. A history file holds each fixed part and
+// requested output as the observed transaction's bytes, and an era before
+// Conway allows shapes its decoder silently normalizes and Conway's rejects.
+// Every part Conway accepts keeps its bytes; only what it rejects is
+// rewritten, to the closest encoding of the value the earlier era decoded:
+//   body 4, 5, 9, 14, 19, 20   omitted when present and empty
+//   body 4                     a pool registration's repeated owner written
+//                              once (kit/conway.mjs poolOwners)
+//   body 5                     a repeated reward account written once, with
+//                              its last amount (a zero amount is kept)
+//   body 9                     zero quantities and policies with no asset
+//                              dropped, a repeated policy or asset name
+//                              written once with its last value, and the
+//                              field omitted when nothing is left
+//   body 14                    a repeated required signer written once
+//   witness keys 1 to 7        omitted when present and empty; a repeated
+//                              Plutus script (keys 3, 6, 7) written once
+//   auxiliary data             a repeated metadata label written once, with
+//                              its last value
+//   reference inputs           a repeated one listed once (a file written
+//                              before the history reader collapsed them)
+//   requested outputs          a multi-asset rewritten as the mint is (the
+//                              outer map kept when it is left empty, as
+//                              Conway accepts [coin, {}]), and the address as
+//                              the ledger stores it (history/address.mjs
+//                              conwayAddress)
+// A kept element keeps its bytes and its place; a dropped one is the earlier
+// of two equal set elements or the earlier entry of a repeated key, so a
+// repeated key's entry stands where its last value stood. A definite list or
+// map takes the shortest head for its new length, an indefinite one stays
+// indefinite. A repeated native script, bootstrap witness, datum or redeemer
+// pointer, which Conway's decoder collapses itself, keeps its bytes in its
+// part. The history reader holds each vkey witness once (history/tx.mjs
+// vkeyWitnesses), so a replay writes no repeated one; only a file written
+// before that reader can carry one in its fixed witnesses, and Conway's form
+// keeps it there.
+// The fixed bytes follow the bytes written: each rewritten part changes them
+// by its change in length, and an omitted field by its key and value.
+// Certificates Conway cannot hold make the intent not replayable instead
+// (replayRefusal).
+const keyBytes = (b, n) => hexOf(valueBytes(b, n));
+
+function relist(b, node, items) {
+  const pre = node.mt === 6 ? b.subarray(node.s, node.item.s) : Buffer.alloc(0);
+  const arr = node.mt === 6 ? node.item : node;
+  if (arr.indefinite) return Buffer.concat([pre, Buffer.from([0x9f]), ...items, Buffer.from([0xff])]);
+  return Buffer.concat([pre, head(4, items.length), ...items]);
+}
+
+function remap(node, pairs) {
+  if (node.indefinite) return Buffer.concat([Buffer.from([0xbf]), ...pairs.flat(), Buffer.from([0xff])]);
+  return Buffer.concat([head(5, pairs.length), ...pairs.flat()]);
+}
+
+const emptyNode = (node) => {
+  const n = node.mt === 6 && node.tag === 258n ? node.item : node;
+  return (n.mt === 4 && n.items.length === 0) || (n.mt === 5 && n.entries.length === 0);
+};
+
+// `b` with each edit's bytes in place of b[s, e) (edits do not overlap).
+function splice(b, edits) {
+  const parts = [];
+  let at = 0;
+  for (const x of edits.slice().sort((p, q) => p.s - q.s)) {
+    parts.push(b.subarray(at, x.s), x.bytes);
+    at = x.e;
+  }
+  parts.push(b.subarray(at));
+  return Buffer.concat(parts);
+}
+
+// Body field 4's bytes with each pool registration's owners written once,
+// the first of each, or undefined when no registration repeats one. Every
+// other byte stays: the list and each certificate keep their heads.
+function conwayCertificates(b, n) {
+  const edits = [];
+  for (const c of setItems(n)) {
+    const owners = poolOwners(c);
+    if (!owners) continue;
+    const items = setItems(owners);
+    const kept = distinct(items, (x) => keyBytes(b, x));
+    if (kept.length !== items.length) edits.push({ s: owners.s, e: owners.e, bytes: relist(b, owners, kept.map((x) => raw(b, x))) });
+  }
+  return edits.length ? splice(b, edits) : undefined;
+}
+
+// A multi-asset map node rewritten, { bytes, empty }, or null when it needs
+// no change; a map left with no policy is an empty map.
+function conwayMultiAsset(b, node) {
+  if (node.mt !== 5) return null;
+  let changed = false;
+  const policies = lastOfEach(node.entries, ([p]) => keyBytes(b, p));
+  if (policies.length !== node.entries.length) changed = true;
+  const pairs = [];
+  for (const [p, inner] of policies) {
+    if (inner.mt !== 5) {
+      pairs.push([raw(b, p), raw(b, inner)]);
+      continue;
+    }
+    const names = lastOfEach(inner.entries, ([n]) => keyBytes(b, n)).filter(([, q]) => !((q.mt === 0 || q.mt === 1) && q.value === 0n));
+    if (names.length !== inner.entries.length || !names.length) changed = true;
+    if (!names.length) continue;
+    pairs.push([raw(b, p), names.length === inner.entries.length ? raw(b, inner) : remap(inner, names.map(([n, q]) => [raw(b, n), raw(b, q)]))]);
+  }
+  return changed ? { bytes: remap(node, pairs), empty: pairs.length === 0 } : null;
+}
+
+// A body field's or witness key's bytes in Conway's form: undefined when it
+// needs no change, null when it is omitted, the new bytes otherwise.
+function conwayField(part, k, hexValue) {
+  const b = Buffer.from(hexValue, 'hex');
+  const n = decode(b);
+  if (part === 'body') {
+    if ([4, 5, 9, 14, 19, 20].includes(k) && emptyNode(n)) return null;
+    if (k === 4) return conwayCertificates(b, n);
+    if (k === 5 && n.mt === 5) {
+      const kept = lastOfEach(n.entries, ([a]) => keyBytes(b, a));
+      return kept.length === n.entries.length ? undefined : remap(n, kept.map(([a, c]) => [raw(b, a), raw(b, c)]));
+    }
+    if (k === 9) {
+      const m = conwayMultiAsset(b, n);
+      return m === null ? undefined : m.empty ? null : m.bytes;
+    }
+    if (k === 14) {
+      const items = setItems(n);
+      const kept = distinct(items, (x) => keyBytes(b, x));
+      return kept.length === items.length ? undefined : relist(b, n, kept.map((x) => raw(b, x)));
+    }
+    return undefined;
+  }
+  if (emptyNode(n)) return null;
+  if (k === 3 || k === 6 || k === 7) {
+    const items = setItems(n);
+    const kept = distinct(items, (x) => (x.mt === 2 ? hexOf(x.value) : keyBytes(b, x)));
+    return kept.length === items.length ? undefined : relist(b, n, kept.map((x) => raw(b, x)));
+  }
+  return undefined;
+}
+
+// An output's bytes (hex) in Conway's form, or undefined when it needs none.
+function conwayOutput(hexValue) {
+  const b = Buffer.from(hexValue, 'hex');
+  const n = decode(b);
+  let addr = null;
+  let value = null;
+  if (n.mt === 4) [addr, value] = n.items;
+  else if (n.mt === 5) for (const [k, v] of n.entries) {
+    if (k.mt === 0 && k.value === 0n) addr = v;
+    if (k.mt === 0 && k.value === 1n) value = v;
+  }
+  const edits = [];
+  if (addr && addr.mt === 2) {
+    const a = conwayAddress(addr.value);
+    if (!a.equals(addr.value)) edits.push({ s: addr.s, e: addr.e, bytes: encBytes(a) });
+  }
+  if (value && value.mt === 4 && value.items.length === 2) {
+    const m = conwayMultiAsset(b, value.items[1]);
+    if (m) edits.push({ s: value.items[1].s, e: value.items[1].e, bytes: m.bytes });
+  }
+  if (!edits.length) return undefined;
+  return hexOf(splice(b, edits));
+}
+
+// An auxiliary data's bytes in Conway's form, or undefined.
+function conwayAuxiliaryData(hexValue) {
+  const b = Buffer.from(hexValue, 'hex');
+  const n = decode(b);
+  let md = null;
+  if (n.mt === 5) md = n;
+  else if (n.mt === 4 && n.items.length === 2) md = n.items[0];
+  else if (n.mt === 6 && n.tag === 259n && n.item.mt === 5) {
+    const e = n.item.entries.find(([k]) => k.mt === 0 && k.value === 0n);
+    md = e ? e[1] : null;
+  }
+  if (!md || md.mt !== 5) return undefined;
+  const kept = lastOfEach(md.entries, ([k]) => keyBytes(b, k));
+  if (kept.length === md.entries.length) return undefined;
+  const bytes = remap(md, kept.map(([k, v]) => [raw(b, k), raw(b, v)]));
+  return hexOf(Buffer.concat([b.subarray(0, md.s), bytes, b.subarray(md.e)]));
+}
+
+const CONWAY = new WeakMap();
+export function conwayForm(intent) {
+  if (intent.source !== 'replay') return intent;
+  if (CONWAY.has(intent)) return CONWAY.get(intent);
+  const f = intent.fixed;
+  let fixed = f;
+  if (f) {
+    let delta = 0;
+    let body = null;
+    let witnesses = null;
+    for (const [part, from] of [['body', f.body], ['wits', f.witnesses]]) {
+      for (const key of Object.keys(from)) {
+        const k = Number(key);
+        if (part === 'wits' && k === 0) continue;
+        const r = conwayField(part, k, from[key]);
+        if (r === undefined) continue;
+        const to = part === 'body' ? (body = body || { ...f.body }) : (witnesses = witnesses || { ...f.witnesses });
+        if (r === null) {
+          delta -= headSize(k) + from[key].length / 2;
+          delete to[key];
+        } else {
+          delta += r.length - from[key].length / 2;
+          to[key] = hexOf(r);
+        }
+      }
+    }
+    let auxiliaryData = f.auxiliaryData;
+    if (auxiliaryData) {
+      const a = conwayAuxiliaryData(auxiliaryData);
+      if (a !== undefined) {
+        delta += (a.length - auxiliaryData.length) / 2;
+        auxiliaryData = a;
+      }
+    }
+    let referenceInputs = f.referenceInputs;
+    const refs = distinct(f.referenceInputs, (x) => x.ref);
+    if (refs.length !== f.referenceInputs.length) {
+      const len = (xs) => xs.reduce((n, x) => n + inputBytes(x.ref).length, 0);
+      delta -= len(f.referenceInputs) - len(refs) + headSize(f.referenceInputs.length) - headSize(refs.length);
+      referenceInputs = refs;
+    }
+    const redeemers = witnesses && witnesses[5] === undefined && f.witnesses[5] !== undefined ? [] : f.redeemers;
+    if (body || witnesses || auxiliaryData !== f.auxiliaryData || referenceInputs !== f.referenceInputs) {
+      fixed = Object.freeze({ ...f, body: Object.freeze(body || f.body), witnesses: Object.freeze(witnesses || f.witnesses), auxiliaryData, referenceInputs, redeemers, fixedBytes: f.fixedBytes + delta });
+    }
+  }
+  let requested = intent.requested;
+  const outs = intent.requested.map((o) => {
+    const c = conwayOutput(o.cbor);
+    return c === undefined ? o : Object.freeze({ ...o, cbor: c });
+  });
+  if (outs.some((o, i) => o !== intent.requested[i])) requested = Object.freeze(outs);
+  const out = fixed === f && requested === intent.requested ? intent : Object.freeze({ ...intent, fixed, requested });
+  CONWAY.set(intent, out);
+  return out;
+}
+
+// The intent as every method of a replay receives it: in Conway's form
+// (conwayForm) and without its builder leftovers (withoutLeftovers). The
+// replay engine and the fidelity check take every intent through it.
+export const replayedIntent = (intent) => withoutLeftovers(conwayForm(intent));
+
+// Why the kit cannot assemble an intent's transaction, or null when it can:
+// body field 6, which Conway's body has no place for (eras/conway/impl/src/
+// Cardano/Ledger/Conway/TxBody.hs:259); a genesis delegation (kind 5) or a
+// MIR certificate (kind 6), which Conway's certificate decoder refuses
+// (Conway/TxCert.hs:650-654); and a certificate listed twice, since Conway's
+// certificates are an ordered set that refuses a repeat (libs/cardano-data/
+// src/Data/OSet/Strict.hs:109-116), while an earlier era's list keeps both
+// and no one of them is the one to drop. Certificates are compared by their
+// decoded value, a pool registration's owners as a set (kit/conway.mjs
+// certificateKey), so two registrations whose owner lists differ only in
+// order or repeats are one certificate listed twice.
+const REFUSALS = new WeakMap();
 export function replayRefusal(intent) {
   const fixed = intent.fixed;
-  if (fixed && fixed.body[6] !== undefined) return 'body field 6 (protocol parameter updates) cannot appear in a Conway transaction';
-  return null;
+  if (!fixed) return null;
+  if (REFUSALS.has(fixed)) return REFUSALS.get(fixed);
+  let why = null;
+  if (fixed.body[6] !== undefined) why = 'body field 6 (protocol parameter updates) cannot appear in a Conway transaction';
+  else if (fixed.body[4] !== undefined) {
+    const certs = listItems(fixed.body[4]).map((b) => ({ b, n: decode(b) }));
+    const kinds = certs.map((c) => (c.n.mt === 4 && c.n.items.length ? c.n.items[0].value : null));
+    if (kinds.includes(5n)) why = 'a genesis delegation certificate (kind 5) cannot appear in a Conway transaction';
+    else if (kinds.includes(6n)) why = 'a MIR certificate (kind 6) cannot appear in a Conway transaction';
+    else {
+      const ids = certs.map((c) => certificateKey(c.b, c.n));
+      if (new Set(ids).size !== ids.length) why = 'a certificate listed twice cannot appear in a Conway transaction, whose certificates are a set';
+    }
+  }
+  if (Object.isFrozen(fixed)) REFUSALS.set(fixed, why);
+  return why;
 }
 
 // parts: { intent, inputs [UTxO records], change [{ address, coin, assets }],

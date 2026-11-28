@@ -35,7 +35,23 @@ import { intentFromHistory } from './intent.mjs';
 import { latestKeyBase, annotateChangeAddresses } from './state.mjs';
 import { parseAddress, addressBytes } from '../history/address.mjs';
 
-export const HISTORY_FORMAT = 'unfrackit-research-sim history 4';
+export const HISTORY_FORMAT = 'unfrackit-research-sim history 5';
+
+// The format before it, whose intents keep every vkey witness by a wallet
+// payment key that pays no input the transaction spent as a fixed part
+// (fixed.witnesses[0]), so that an arm using that key wrote its witness
+// twice, and record no needed wallet keys (fixed.neededWalletKeys,
+// history/intent.mjs).
+export const HISTORY_FORMAT_BEFORE_WALLET_WITNESSES = 'unfrackit-research-sim history 4';
+
+// Why a history file of this format cannot be read, or null: a file of the
+// format before the wallet's vkey witnesses left the fixed parts must be
+// written again by the history stage.
+export function historyFormatProblem(format) {
+  if (format === HISTORY_FORMAT) return null;
+  if (format === HISTORY_FORMAT_BEFORE_WALLET_WITNESSES) return `format ${format} was written before vkey witnesses by the wallet's payment keys left the fixed parts; regenerate the file with the history stage (expected ${HISTORY_FORMAT})`;
+  return `format ${format}, expected ${HISTORY_FORMAT}`;
+}
 
 // A record's creating transaction id, which every record must carry.
 function createdId(r, created) {
@@ -49,7 +65,8 @@ export function readHistory(text, { analysisFreezeTx = null } = {}) {
   const lines = text.split('\n').filter((l) => l.length).map((l) => JSON.parse(l));
   if (!lines.length || lines[0].kind !== 'header') throw new Error('history file: no header');
   const header = lines[0];
-  if (header.format !== HISTORY_FORMAT) throw new Error(`history file: format ${header.format}, expected ${HISTORY_FORMAT}`);
+  const problem = historyFormatProblem(header.format);
+  if (problem) throw new Error(`history file: ${problem}`);
   if (header.split === 'confirmation' && !analysisFreezeTx) throw new Error(`history file: wallet ${header.wallet} is in the confirmation split, and the run names no analysis-freeze transaction`);
   if (lines.length < 3 || lines[1].kind !== 'state') throw new Error('history file: no start state');
   const end = lines[lines.length - 1];

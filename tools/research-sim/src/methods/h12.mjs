@@ -21,8 +21,13 @@
 //               holds it, and the signers: the keys the wallet's synthetic
 //               witnesses stand for besides its selected inputs' and the
 //               collateral's (kit/replay.mjs replayWitnessKeys: the wallet
-//               keys of its held fixed inputs and the required signers no
-//               fixed witness signs)
+//               keys of its held fixed inputs, the intent's needed wallet
+//               keys and the required signers no fixed witness signs). The
+//               treatment writes one synthetic witness per distinct key among
+//               its selected inputs, the collateral and the signers, then
+//               the fixed vkey witnesses (select2-csl.mjs
+//               buildReplayPayment); no fixed witness is by a wallet key
+//               (history/intent.mjs), so no key has two
 //   implicit    withdrawals, refunds, deposits, the donation, mints and burns
 //   collateral  for a script spend, the UTxO the engine set aside
 //               (opts.collateral), which the state the rule selects from no
