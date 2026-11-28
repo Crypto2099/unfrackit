@@ -331,7 +331,8 @@ export async function sourceCheckCommand(a, command, { client = null } = {}) {
       views = [...views, ...rows.rows.map((x) => x.view)];
       nodeViews = [...nodeViews, ...rows.rows.slice(0, m).map((x) => x.view)];
     }
-    r = await sourceCheck({ client: c, blocks, network: meta.network, views, nodeViews, node, log: a.liveFire ? () => {} : (x) => process.stderr.write(x + '\n') });
+    const stderr = (x) => process.stderr.write(x + '\n');
+    r = await sourceCheck({ client: c, blocks, network: meta.network, views, nodeViews, node, log: a.liveFire ? () => {} : stderr, progress: stderr });
     if (!a.liveFire) console.log(JSON.stringify(r, null, 2));
   };
   try {

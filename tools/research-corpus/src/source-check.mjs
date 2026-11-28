@@ -21,11 +21,17 @@
 // credential before Conway and not after (Era/Universal/Insert/Other.hs), while
 // the node's query by address returns them all. The count left out is
 // reported.
+//
+// Progress goes to `progress` as run-wide counts only: the credentials and the
+// node addresses to check, then how many of each are done, after every node
+// query of a batch and after every credential. It never names an address or a
+// stake key. `log` names credentials, so a live-fire run sends `log` nowhere
+// and `progress` to its step log, where it shows that a slow run is moving.
 
 import { q } from './db.mjs';
 import { Koios } from './koios.mjs';
 import { fromKoios, fromNode, diff, sortLines } from './canon.mjs';
-import { nodeTip, nodeUtxoByAddress } from './nodequery.mjs';
+import { nodeTip, nodeUtxoByAddresses } from './nodequery.mjs';
 
 // d.onlyA: lines in the database only; d.onlyB: lines on the other side only.
 // spent: the set of "<tx hash>#<index>" inputs of the later transactions.
@@ -52,16 +58,39 @@ async function spentInputs(koios, laterTxs) {
   return spent;
 }
 
-export async function sourceCheck({ client, blocks, network, views, nodeViews = [], node = null, log = () => {} }) {
+// `koios` and `nodeRun` (cardano-cli's runner, src/nodequery.mjs) are for the
+// tests.
+export async function sourceCheck({ client, blocks, network, views, nodeViews = [], node = null, log = () => {}, progress = () => {}, koios = null, nodeRun = undefined }) {
   const tip = (await q(client, blocks, 'tip_block'))[0];
   const T = { id: Number(tip.id), block_no: Number(tip.block_no), hash: tip.hash, time: tip.time };
-  const koios = new Koios(network, { log });
+  koios = koios || new Koios(network, { log });
   const kTip0 = await koios.tip();
+  // Every credential's stake address row, and the addresses the node is asked
+  // about, are read before the first comparison, so that the first progress
+  // line can give the run's totals.
+  const stake = new Map();
+  const nodeAddrs = new Map();
+  for (const view of new Set(views)) {
+    const s = (await q(client, blocks, 'stake_by_view', { view: { type: 'text', value: view } }))[0] || null;
+    stake.set(view, s);
+    if (s && node && nodeViews.includes(view)) {
+      const all = (await q(client, blocks, 'wallet_addresses', { sa_id: { type: 'int', value: s.sa_id } })).map((x) => x.address);
+      nodeAddrs.set(view, { all, addrs: all.filter((a) => !isPointerAddress(a)) });
+    }
+  }
+  const fmt = (n) => n.toLocaleString('en-US');
+  const nodeTotal = views.reduce((n, v) => n + (nodeAddrs.has(v) ? nodeAddrs.get(v).addrs.length : 0), 0);
+  let nodeDone = 0;
+  let done = 0;
+  const nodePart = () => (node ? `, ${fmt(nodeDone)} of ${fmt(nodeTotal)} node addresses done` : '');
+  const credentialDone = () => progress(`progress: ${++done} of ${views.length} credentials done${nodePart()}`);
+  progress(`progress: ${views.length} credentials to check${node ? ` (${views.filter((v) => nodeAddrs.has(v)).length} also against the node), ${fmt(nodeTotal)} node addresses` : ''}`);
   const results = [];
   for (const view of views) {
-    const s = (await q(client, blocks, 'stake_by_view', { view: { type: 'text', value: view } }))[0];
+    const s = stake.get(view);
     if (!s) {
       results.push({ view, error: 'not in the database' });
+      credentialDone();
       continue;
     }
     const dbRows = await q(client, blocks, 'lines_ref', { sa_id: { type: 'int', value: s.sa_id }, block_id: { type: 'int', value: T.id } });
@@ -79,12 +108,14 @@ export async function sourceCheck({ client, blocks, network, views, nodeViews = 
       later_txs: later.map((t) => ({ tx_hash: t.tx_hash, block_height: Number(t.block_height) })),
       koios: { equal, only_db: d.onlyA.length, only_koios: d.onlyB.length, explained_by_later_txs: !equal && explained(d, later, spent), diff_sample: equal ? [] : [...d.onlyA.slice(0, 3), ...d.onlyB.slice(0, 3)] }
     };
-    if (node && nodeViews.includes(view)) {
-      const all = (await q(client, blocks, 'wallet_addresses', { sa_id: { type: 'int', value: s.sa_id } })).map((x) => x.address);
-      const addrs = all.filter((a) => !isPointerAddress(a));
-      const merged = {};
-      for (const a of addrs) Object.assign(merged, nodeUtxoByAddress(node, a));
-      const nLines = fromNode(merged);
+    if (nodeAddrs.has(view)) {
+      const { all, addrs } = nodeAddrs.get(view);
+      const before = nodeDone;
+      const batchDone = (n) => {
+        if (n < addrs.length) progress(`progress: ${fmt(before + n)} of ${fmt(nodeTotal)} node addresses done`);
+      };
+      const nLines = fromNode(nodeUtxoByAddresses(node, addrs, nodeRun, batchDone));
+      nodeDone = before + addrs.length;
       const dbNodeLines = sortLines(dbRows.filter((x) => !isPointerAddress(x.address)).map((x) => x.line));
       const dn = diff(dbNodeLines, nLines);
       const eq = dn.onlyA.length === 0 && dn.onlyB.length === 0;
@@ -92,9 +123,10 @@ export async function sourceCheck({ client, blocks, network, views, nodeViews = 
     }
     results.push(r);
     log(`source-check ${view.slice(0, 20)}...: db ${r.n_db}, koios ${r.n_koios}${r.node ? `, node ${r.node.n_node}` : ''}, later txs ${later.length}`);
+    credentialDone();
   }
   const kTip1 = await koios.tip();
   const out = { db_tip: T, koios_tip_before: kTip0, koios_tip_after: kTip1, koios_requests: koios.requests, results };
-  if (node) out.node_tip = nodeTip(node);
+  if (node) out.node_tip = nodeTip(node, nodeRun);
   return out;
 }
