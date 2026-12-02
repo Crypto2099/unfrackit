@@ -20,11 +20,13 @@
 //              defaults; --days for the collateral measurement.
 //   corpus     the same stages in two passes, each its own study run (its
 //              own run id) over the same extraction run: --from-study pilot
-//              reads the pilot wallets (the exploration split) and needs no
-//              --analysis-freeze-tx, so it runs before the analysis freeze;
-//              --from-study random reads the sampled wallets (the
+//              reads the pilots' wallets and the ADA-only pilot's (the
+//              exploration split) and needs no --analysis-freeze-tx, so it
+//              runs before the analysis freeze; --from-study random reads the
+//              random samples' wallets and the ADA-only sample's (the
 //              confirmation split) and needs --analysis-freeze-tx, so it
-//              runs after. --from-study all is refused: the pilot pass comes
+//              runs after (history/commands.mjs fromStudyWallets).
+//              --from-study all is refused: the pilot pass comes
 //              before the analysis freeze and the sample pass after it. The
 //              snapshot and the windows are the extraction run's: on mainnet
 //              the final freeze's study run, through the gate

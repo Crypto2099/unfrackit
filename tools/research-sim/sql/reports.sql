@@ -34,6 +34,13 @@ SELECT sa.id
 -- @query study_recent_eligible
 SELECT f.sa_id AS id FROM study.frame f WHERE f.frame = 'recent' AND f.eligible ORDER BY f.sa_id;
 
+-- Of those, the active wallets: at least 5 spend events in the recent window
+-- (pre-registration sections 5.4 and 8), the extraction's flag ge5 (sql/frames.sql:
+-- n_spends >= spends_min, n_spends the spend events of sql/activity.sql in the
+-- frame's window), the flag the samples' candidates are drawn on.
+-- @query study_recent_active
+SELECT f.sa_id AS id FROM study.frame f WHERE f.frame = 'recent' AND f.eligible AND f.ge5 ORDER BY f.sa_id;
+
 -- The union of both frames' random samples.
 -- @query study_random_samples
 SELECT DISTINCT s.sa_id AS id FROM study.sample s WHERE s.kind = 'random' ORDER BY s.sa_id;

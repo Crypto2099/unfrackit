@@ -382,6 +382,10 @@ test('census rows are read with the coin when present and without it', async () 
   assert.deepEqual(census.rows.map((r) => [r.coin, r.lockedAda]), [[null, 3000000n], [50000000n, 3000000n]]);
   c = corpus({ census: [{ wallet: '1' }] });
   assert.throws(() => readCensus(openStudy(c.opts)), refusal(/census row without/));
+  c = corpus({ census: [{ ...row, active: true }, { ...row, wallet: '2', active: false }] });
+  assert.deepEqual(readCensus(openStudy(c.opts)).rows.map((r) => r.active), [true, false]);
+  c = corpus({ census: [{ ...row, active: 'yes' }] });
+  assert.throws(() => readCensus(openStudy(c.opts)), refusal(/active is neither true nor false/));
 });
 
 // The real stage of the synthetic-plan replay named in the brief: a smoke test
@@ -425,7 +429,7 @@ test('refuses a wallet whose split and draw kind disagree or whose kind is missi
   c = corpus({ analysisFreezeTx: 'c'.repeat(64) }, { split: 'confirmation', kind: 'pilot' });
   await assert.rejects(read(c, { split: 'confirmation', analysisFreezeTx: 'c'.repeat(64) }), refusal(/split confirmation and its draw kind pilot disagree/));
   c = corpus({}, { kind: 'other' });
-  await assert.rejects(read(c), refusal(/kind "other", not random or pilot/));
+  await assert.rejects(read(c), refusal(/kind "other", not one of random, pilot, ada_only, ada_only_pilot/));
   const { pilot, ...noPilot } = DEFAULT_DRAW;
   c = corpus({ draw: noPilot });
   assert.throws(() => openStudy(c.opts), refusal(/holds no pilot groups/));

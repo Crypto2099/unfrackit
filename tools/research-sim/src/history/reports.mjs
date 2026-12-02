@@ -4,7 +4,8 @@
 // The descriptive commands, separate from the history files:
 // - census: per wallet at the snapshot, the UTxO count, the largest UTxO's
 //   value bytes, near-cap status, locked ADA (the sum of today's minimum over
-//   token UTxOs) and the excess ADA above it on token UTxOs;
+//   token UTxOs) and the excess ADA above it on token UTxOs, and with the
+//   study's wallets whether the wallet is active;
 // - near-cap: per epoch boundary from the Mary hard fork to the snapshot, how
 //   many of the wallets have a largest UTxO whose Value exceeds 50, 80 and 90
 //   percent of the value-size limit in force;
@@ -60,6 +61,13 @@ export async function walletSet(ctx, opts, studyQuery) {
   return { ids: await resolveWallets(ctx, opts, await allowedWallets(ctx)), source: 'given' };
 }
 
+// Which census wallets are active (at least 5 spend events in the recent
+// window, the extraction's ge5), when the wallets come from the study tables;
+// otherwise null, and the census rows carry no `active`.
+export async function censusActive(ctx, set) {
+  return set.source === 'study' ? new Set((await q(ctx.client, ctx.blocks, 'study_recent_active')).map((r) => Number(r.id))) : null;
+}
+
 async function assetsOf(ctx, ids) {
   const m = new Map();
   for (let i = 0; i < ids.length; i += 5000) {
@@ -79,8 +87,10 @@ const limitShare = (bytes, limit, pct) => limit !== null && bytes * 100 > limit 
 // value bytes with its shares of the value limit (null limit: never near),
 // locked ADA (the minimum of each token-holding UTxO, `minAda(utxo)`),
 // excess ADA (the coin above that minimum) and `coin`, the wallet's total
-// lovelace at the snapshot, which the ADA-weighted shares divide by.
-export function censusRow(wallet, utxos, limit, minAda) {
+// lovelace at the snapshot, which the ADA-weighted shares divide by. `active`
+// (at least 5 spend events in the recent window) is written when it is given,
+// that is when the wallets come from the study tables.
+export function censusRow(wallet, utxos, limit, minAda, active = undefined) {
   let largest = 0;
   let locked = 0n;
   let excess = 0n;
@@ -97,7 +107,7 @@ export function censusRow(wallet, utxos, limit, minAda) {
       excess += r.coin > min ? r.coin - min : 0n;
     }
   }
-  return { wallet, utxos: utxos.length, tokenUtxos, largestValueBytes: largest, nearCap50: limitShare(largest, limit, 50), nearCap80: limitShare(largest, limit, 80), nearCap90: limitShare(largest, limit, 90), lockedAda: locked, excessAda: excess, coin };
+  return { wallet, utxos: utxos.length, tokenUtxos, largestValueBytes: largest, nearCap50: limitShare(largest, limit, 50), nearCap80: limitShare(largest, limit, 80), nearCap90: limitShare(largest, limit, 90), lockedAda: locked, excessAda: excess, coin, ...(active === undefined ? {} : { active }) };
 }
 
 export async function cmdCensus(opts) {
@@ -107,6 +117,7 @@ export async function cmdCensus(opts) {
   try {
     const t0 = performance.now();
     const set = await walletSet(ctx, opts, 'study_recent_eligible');
+    const active = await censusActive(ctx, set);
     const limit = valueLimit(ctx.epochParams.get(ctx.snapshot.epoch));
     const out = new JsonLines(join(runDir(ctx.network, opts.runId), 'census.jsonl'));
     const plan = opts.explain ? await explain(ctx.client, ctx.blocks, 'utxos_at_block', { sa_ids: { type: 'intarr', value: set.ids.slice(0, BATCH) }, block_id: { type: 'int', value: ctx.snapshot.id } }) : null;
@@ -126,7 +137,7 @@ export async function cmdCensus(opts) {
       for (const r of life) by.get(r.sa).push(r);
       for (const sa of part) {
         const us = by.get(sa);
-        out.write(censusRow(sa, us, limit, (r) => minAdaForOutput(reencode(ctx, r).bytes, ctx.params.coinsPerUtxoByte)));
+        out.write(censusRow(sa, us, limit, (r) => minAdaForOutput(reencode(ctx, r).bytes, ctx.params.coinsPerUtxoByte), active ? active.has(sa) : undefined));
         nWallets++;
         nUtxos += us.length;
       }

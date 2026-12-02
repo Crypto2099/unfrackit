@@ -186,11 +186,12 @@ export function selectionFigures(tables, libraries) {
 //     absorption: { fees: cell, failures: cell }, selection: [figure] }
 // Cells are in a fixed order (q1 then q2, libraries in LIBRARY_TABLE order,
 // failures then fees), so the same tables give the same bytes at any worker
-// count.
-export async function runQuestions(tables, { workers = 1, resamples, libraries = studyLibraries(tables), suffix = '' } = {}) {
+// count. `levels` replaces the bootstrap's two levels (the ADA-only sample's
+// cells are at 95% alone, ada-only.mjs).
+export async function runQuestions(tables, { workers = 1, resamples, libraries = studyLibraries(tables), suffix = '', levels } = {}) {
   const specs = primarySpecs(tables, libraries, suffix);
   const abs = absorptionSpecs(tables, suffix);
-  const opts = { workers, ...(resamples === undefined ? {} : { resamples }) };
+  const opts = { workers, ...(resamples === undefined ? {} : { resamples }), ...(levels === undefined ? {} : { levels }) };
   const out = await bootstrap([...specs, ...abs], opts);
   const cells = specs.map((s, i) => ({ question: s.question, outcome: s.outcome, library: s.library, ...out[i] }));
   const [fees, failures] = out.slice(specs.length);

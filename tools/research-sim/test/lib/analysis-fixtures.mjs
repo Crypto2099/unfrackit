@@ -10,7 +10,14 @@
 // desc: { network = 'preprod', runId = 'st', window = 'recent',
 //   collateralRule = 'ledger', analysisFreezeTx = null, draw, census,
 //   wallets: [{ id, split = 'exploration', group = 'B1', capped = false,
-//     flags = {}, minFeeA = 44, maxValSize = 5000, intents, jobs }] }.
+//     flags = {}, minFeeA = 44, maxValSize = 5000, kind, draw, state, events,
+//     intents, jobs }] }.
+// kind is the header draw's kind (pilot for the exploration split, random for
+// the confirmation split, when not given), and draw null writes a header with
+// no draw (a wallet outside the frame's draw); state the start state's UTxO
+// records (none when not given) and events the events written after it and
+// before the intents (deposits and self-reorganizations), as the analysis
+// reads them (their assets; nothing checks their CBOR).
 // A synthetic study (network 'synthetic') has no history stage and no draw;
 // its wallets are shapes named by id.
 // A job: { method, arm: 'own' | 'layout' | 'on' | 'off', rep = 1, spends (a list, or a function giving it),
@@ -22,6 +29,9 @@
 // record's key and the defaults the trunk's records carry are filled in.
 // desc.carried ({ collateral, nearCap } or true for defaults) writes the carried reports;
 // desc.machines ([{ label, invocations, log }]) the stage's machine files.
+// desc.runs (true) lists each history file in history-run.json's `runs` with
+// its window and draw kind, as the history stage writes them; without it
+// `runs` is empty.
 // desc.mutate(records) may change the record list before it is written (and
 // hashed), for the refusals that need an odd record.
 // intents: [{ type, scriptFee, fixedBytes, deposits, certs, proposals, newPools }]
@@ -263,6 +273,7 @@ export function writeStudy(root, desc) {
     flush('timings', timingsPath, times);
   };
   const all = desc.mutate ? [] : null;
+  const runs = [];
   let confirmationWallets = 0;
   let walletIndex = 0;
   for (const w of desc.wallets) {
@@ -282,16 +293,17 @@ export function writeStudy(root, desc) {
         frame: window,
         split: w.split === undefined ? 'exploration' : w.split,
         sample: null,
-        draw: { sizeGroup: w.group || 'B1', nWindowTx: 10, capped: !!w.capped, historyHi: 100, kind: w.kind || ((w.split === undefined ? 'exploration' : w.split) === 'exploration' ? 'pilot' : 'random'), ...(w.flags || {}) },
+        draw: w.draw === null ? null : { sizeGroup: w.group || 'B1', nWindowTx: 10, capped: !!w.capped, historyHi: 100, kind: w.kind || ((w.split === undefined ? 'exploration' : w.split) === 'exploration' ? 'pilot' : 'random'), ...(w.flags || {}) },
         window: null,
         snapshot: null,
         params: PARAMS(network, w),
         franken: [],
         settings: {}
       };
-      const text = jsonl([header, { kind: 'state', at: { tx: 0 }, utxos: [] }, ...intents.map((it, i) => intentEvent(i, it)), { kind: 'end', at: { tx: 1 }, utxos: 0, digest: '', capped: w.historyCapped === undefined ? !!w.capped : w.historyCapped, counts: { intent: intents.length } }]);
+      const text = jsonl([header, { kind: 'state', at: { tx: 0 }, utxos: w.state || [] }, ...(w.events || []), ...intents.map((it, i) => intentEvent(i, it)), { kind: 'end', at: { tx: 1 }, utxos: 0, digest: '', capped: w.historyCapped === undefined ? !!w.capped : w.historyCapped, counts: { intent: intents.length } }]);
       put(join(historyDir, 'history', name), text);
       entries.push({ file: name, sha256: sha256(Buffer.from(text)) });
+      runs.push({ wallet: Number(id), window, kind: header.draw ? header.draw.kind : null, file: name });
     }
     const recs = [];
     for (const job of jobs) {
@@ -331,7 +343,7 @@ export function writeStudy(root, desc) {
       put(join(stageDir, 'machines', `${m.label}.log.jsonl`), jsonl(m.log || []));
     }
   }
-  if (!synthetic) put(join(historyDir, 'history-run.json'), JSON.stringify({ network, runId, studyTables: 'read', draw: draw === null ? null : { [window]: draw }, analysisFreezeTx: desc.analysisFreezeTx || null, confirmationWallets, runs: [] }, null, 2) + '\n');
+  if (!synthetic) put(join(historyDir, 'history-run.json'), JSON.stringify({ network, runId, studyTables: 'read', draw: draw === null ? null : { [window]: draw }, analysisFreezeTx: desc.analysisFreezeTx || null, confirmationWallets, runs: desc.runs ? runs : [] }, null, 2) + '\n');
   if (desc.census) {
     mkdirSync(join(studyDir, 'census'), { recursive: true });
     put(join(studyDir, 'census', 'census.jsonl'), jsonl(desc.census));

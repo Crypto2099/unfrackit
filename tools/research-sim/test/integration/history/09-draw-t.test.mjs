@@ -12,12 +12,14 @@
 // compares the two on real rows.
 //
 // The history stage runs with --from-study all (every wallet of a study.sample
-// row, the random samples' and the pilots' wallets) over both windows of the
-// extraction run. The test requires the stage to end without a history-check
-// stop, every wallet and frame of the extraction's draw to carry its draw
-// fields in the header, and the end record of each to agree with them. It
-// reports counts only: no wallet, address or transaction is written. The
-// wallet-level history files are deleted at the end.
+// row: the random samples', the pilots' and the ADA-only sample's and pilot's)
+// over both windows of the extraction run, which reads each wallet only in the
+// frames whose draw holds it. The test requires the stage to end without a
+// history-check stop, a file for every wallet and frame of the extraction's
+// draw and for no other, each carrying its draw fields in the header, and the
+// end record of each to agree with them. It reports counts only: no wallet,
+// address or transaction is written. The wallet-level history files are
+// deleted at the end.
 //
 // Environment, besides env.mjs's:
 //   RESEARCH_SIM_EXTRACTION_RUN   params.json of a preprod extraction run (tools/research-corpus at 5fe47bc or later)
@@ -68,21 +70,17 @@ test('the history stage over a preprod extraction run agrees with the extraction
       analysisFreezeTx: 'preprod-t-check'
     });
     assert.equal(summary.studyTables, 'read');
-    assert.equal(summary.runs.length, samples.size * FRAMES.length, 'every wallet is read over both windows');
+    const drawn = [...samples].reduce((n, [, s]) => n + FRAMES.filter((f) => s.draw[f]).length, 0);
+    assert.equal(summary.runs.length, drawn, 'every wallet is read in the frames whose draw holds it, and in no other');
 
-    const out = { wallets: samples.size, frames: {}, notInFrame: 0 };
-    for (const f of FRAMES) out.frames[f] = { checked: 0, random: 0, pilot: 0, capped: 0, uncapped: 0 };
+    const out = { wallets: samples.size, frames: {} };
+    for (const f of FRAMES) out.frames[f] = { checked: 0, random: 0, pilot: 0, ada_only: 0, ada_only_pilot: 0, capped: 0, uncapped: 0 };
     for (const r of summary.runs) {
       const path = join(historyDir('preprod', runId), r.file);
       const header = firstLine(path);
       const end = lastLine(path);
       const expected = samples.get(r.wallet).draw[r.window] || null;
-      if (!expected) {
-        // The wallet is sampled in the other frame only.
-        assert.equal(header.draw, null, `${r.file}: a wallet outside the frame's sample carries a draw`);
-        out.notInFrame++;
-        continue;
-      }
+      assert.ok(expected, `${r.file}: a file of a frame whose draw does not hold the wallet`);
       assert.ok(header.draw, `${r.file}: the header carries no draw`);
       assert.equal(header.draw.nWindowTx, expected.nWindowTx);
       assert.equal(header.draw.capped, expected.capped);
@@ -95,7 +93,7 @@ test('the history stage over a preprod extraction run agrees with the extraction
       assert.equal(r.windowTx, expected.capped ? expected.historyCap : expected.nWindowTx, `${r.file}: the simulator's window transaction count differs from the extraction's`);
       const c = out.frames[r.window];
       c.checked++;
-      c[expected.kind === 'pilot' ? 'pilot' : 'random']++;
+      c[expected.kind]++;
       c[expected.capped ? 'capped' : 'uncapped']++;
     }
     for (const f of FRAMES) assert.ok(out.frames[f].checked > 0, `no wallet of the ${f} frame was checked`);

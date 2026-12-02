@@ -18,8 +18,12 @@
 // and a chained answer's fixed part comes only from a sibling record.
 //
 // Per wallet the reader gives (wallet table):
-//   index, wallet, split, group, weight, capped, collateral, flags, minFeeA,
-//   maxValSize, intents, arms
+//   index, wallet, split, kind, group, weight, capped, collateral, flags,
+//   minFeeA, maxValSize, intents, arms, stopped
+// and, for a wallet of the ADA-only sample or the ADA-only pilot (kind
+// ada_only or ada_only_pilot, the recent window only), heldToken: whether it
+// held a native asset in some replayed state (heldTokenInHistory,
+// heldTokenInRecords). Such a wallet weighs 1 (section 7.1).
 // where arms maps an arm id (`<method>/own`, `<method>/layout`,
 // `unfrackit-h12/on`, `unfrackit-h12/off`) to { id, method, kind, absorb,
 // runs: Map repetition -> run }. A run holds the counts by outcome, the
@@ -166,6 +170,24 @@ export function readDropList(path) {
   return new Set(ids.map((x) => String(x).trim()));
 }
 
+// The kinds of a history header's draw (history/commands.mjs DRAW_KINDS): the
+// split each belongs to, the key of its run-level record in the frame's draw
+// (null for the sample, whose fields are the frame's own), and whether it is
+// one of the recent frame's ADA-only kinds (section 5.4).
+export const DRAW_KINDS = Object.freeze({
+  random: Object.freeze({ split: 'confirmation', level: null, adaOnly: false, label: 'sample' }),
+  pilot: Object.freeze({ split: 'exploration', level: 'pilot', adaOnly: false, label: 'pilot' }),
+  ada_only: Object.freeze({ split: 'confirmation', level: 'adaOnly', adaOnly: true, label: 'ADA-only sample' }),
+  ada_only_pilot: Object.freeze({ split: 'exploration', level: 'adaOnlyPilot', adaOnly: true, label: 'ADA-only pilot' })
+});
+// The ADA-only kind of a split.
+export const adaOnlyKindOf = (split) => (split === 'confirmation' ? 'ada_only' : 'ada_only_pilot');
+// Whether a wallet table is of the ADA-only sample or the ADA-only pilot.
+export const isAdaOnly = (t) => !!t.kind && Object.hasOwn(DRAW_KINDS, t.kind) && DRAW_KINDS[t.kind].adaOnly;
+// An ADA-only wallet's weight: 1, the draw being a simple random sample of
+// the frame's ADA-only candidates (section 7.1).
+const UNIT_WEIGHT = Object.freeze({ nDrawn: 1, nTaken: 1, w: 1 });
+
 // The weight D_k / A_k of a size group in a frame's draw (section 7.1), as
 // the pair and the ratio. A sampled wallet ('random') weighs by the sample's
 // groups, a pilot wallet by the pilot's own (`draw.pilot`).
@@ -201,6 +223,7 @@ export function parseHistoryFile(text, { analysisFreezeTx = null } = {}) {
   if (!lines.length || lines[0].kind !== 'header') refuse('a history file has no header');
   const header = lines[0];
   if (historyFormatProblem(header.format)) refuse(`a history file of ${historyFormatProblem(header.format)}`);
+  const heldToken = heldTokenInHistory(lines);
   if (header.split === 'confirmation' && !analysisFreezeTx) refuse(`the history file of wallet ${header.wallet} is in the confirmation split, and no analysis-freeze transaction was given`);
   const end = lines[lines.length - 1];
   if (end.kind !== 'end') refuse(`the history file of wallet ${header.wallet} has no end record`);
@@ -218,7 +241,30 @@ export function parseHistoryFile(text, { analysisFreezeTx = null } = {}) {
     intents.push({ type: it.type, d, scriptFee: it.fixed ? it.fixed.scriptFee : 0n, fixedBytes: it.fixed ? it.fixed.fixedBytes : 0, deposits: it.implicit.deposits, depositParts: parts });
   }
   if (end.counts && end.counts.intent !== undefined && end.counts.intent !== intents.length) refuse(`the history file of wallet ${header.wallet} has ${intents.length} intent events, its end record says ${end.counts.intent}`);
-  return { header, params, end, intents };
+  return { header, params, end, intents, heldToken };
+}
+
+// Whether a history file shows the wallet holding a native asset at a point
+// the replay passes through in every arm: a UTxO of the start state (a held
+// one included, since a held UTxO counts toward token-holding throughout,
+// section 5.4) or of a deposit carries one, or a self-reorganization's value
+// change adds one. A token the wallet keeps from a spend (an inflow, a mint, a
+// script input's tokens in its change) shows in the replay's records instead
+// (heldTokenInRecords).
+export function heldTokenInHistory(lines) {
+  const carries = (u) => Array.isArray(u.assets) && u.assets.length > 0;
+  for (const e of lines) {
+    if ((e.kind === 'state' || e.kind === 'deposit') && Array.isArray(e.utxos) && e.utxos.some(carries)) return true;
+    if (e.kind === 'self-reorganization' && e.valueChange && Array.isArray(e.valueChange.assets) && e.valueChange.assets.some((a) => BigInt(a.qty) > 0n)) return true;
+  }
+  return false;
+}
+
+// Whether a wallet's replay records show a state holding a native asset: the
+// state after a spend (tokensAfter, the distinct assets the state holds, held
+// UTxOs included) or an arm's start or end state.
+export function heldTokenInRecords(records) {
+  return records.some((r) => (r.kind === 'spend' && r.tokensAfter > 0) || (r.kind === 'wallet-arm' && ((r.start && r.start.tokens > 0) || (r.end && r.end.tokens > 0))));
 }
 
 // A gzip stream of JSON lines as parsed lines, hashed as they go. The generator
@@ -512,8 +558,9 @@ export function reduceWallet(ctx, index, records) {
     if (head.split === 'confirmation' && ctx.historyRun.analysisFreezeTx !== o.analysisFreezeTx) refuse(`wallet ${index}: a confirmation-split wallet, and history-run.json does not name the analysis-freeze transaction given`);
     if (!head.draw) refuse(`wallet ${index}: its history header has no draw`);
     const kind = head.draw.kind;
-    if (kind !== 'random' && kind !== 'pilot') refuse(`wallet ${index}: its history header's draw has the kind ${JSON.stringify(kind)}, not random or pilot`);
-    if ((kind === 'pilot') !== (head.split === 'exploration')) refuse(`wallet ${index}: its split ${head.split} and its draw kind ${kind} disagree`);
+    if (!Object.hasOwn(DRAW_KINDS, kind)) refuse(`wallet ${index}: its history header's draw has the kind ${JSON.stringify(kind)}, not one of ${Object.keys(DRAW_KINDS).join(', ')}`);
+    if (DRAW_KINDS[kind].split !== head.split) refuse(`wallet ${index}: its split ${head.split} and its draw kind ${kind} disagree`);
+    if (DRAW_KINDS[kind].adaOnly && o.window !== 'recent') refuse(`wallet ${index}: its history file of the ${o.window} window is of the ADA-only kind ${kind}, which the recent frame alone has`);
     if (head.split !== o.split) return { index, wallet: id, skip: 'otherSplit' };
     hist = parseHistoryFile(text, { analysisFreezeTx: o.analysisFreezeTx });
   }
@@ -583,13 +630,20 @@ export function reduceWallet(ctx, index, records) {
   if (cappedSeen.size > 1) refuse(`wallet ${index}: the header, the history end and the wallet-arm records disagree on capped`);
   const capped = cappedSeen.size ? [...cappedSeen][0] : false;
 
-  // The size group and weight.
+  // The size group and weight. An ADA-only wallet weighs 1 and keeps its size
+  // group for the breakdown by size.
   let group = 'B0';
   let weight = { nDrawn: 1, nTaken: 1, w: 1 };
   let flags = {};
+  const adaOnly = !!header && DRAW_KINDS[header.draw.kind].adaOnly;
   if (header) {
     group = header.draw.sizeGroup;
-    weight = groupWeight(ctx.draw, group, header.draw.kind);
+    if (adaOnly) {
+      const k = DRAW_KINDS[header.draw.kind];
+      if (!ctx.draw[k.level] || typeof ctx.draw[k.level] !== 'object') refuse(`the draw of frame ${o.window} holds no ${k.label}`);
+      if (!SIZE_GROUPS.includes(group)) refuse(`wallet ${index}: its history header's size group ${JSON.stringify(group)} is not one of ${SIZE_GROUPS.join(', ')}`);
+      weight = UNIT_WEIGHT;
+    } else weight = groupWeight(ctx.draw, group, header.draw.kind);
     flags = flagsOf(header.draw);
   }
 
@@ -660,7 +714,8 @@ export function reduceWallet(ctx, index, records) {
     maxValSize,
     intents: hist ? hist.intents : null,
     arms,
-    stopped
+    stopped,
+    ...(adaOnly ? { heldToken: hist.heldToken || heldTokenInRecords(records) } : {})
   };
 }
 
@@ -671,7 +726,9 @@ export function reduceWallet(ctx, index, records) {
 // done.json, so a caller treats nothing as read until the loop has ended.
 // With ctx.timings (a TimingCollector) the spend records' times of the kept
 // wallets are matched by wallet index and record number and added to it, with
-// the label ctx.machineOf(index) gives (the machine that completed the wallet).
+// the label ctx.machineOf(index) gives (the machine that completed the wallet);
+// with ctx.adaTimings too, an ADA-only wallet's times go to that one instead,
+// so the token-holding build times hold no ADA-only wallet's (section 7.3).
 export async function* walletTables(ctx) {
   const flow = { stage: 0, dropped: 0, otherSplit: 0, kept: 0 };
   ctx.flow = flow;
@@ -695,7 +752,7 @@ export async function* walletTables(ctx) {
         if (!rec || rec.kind !== 'spend' || row.kind !== 'spend') continue;
         if (typeof row.times.ms !== 'number') continue;
         const arm = armOf(rec);
-        ctx.timings.add({ method: arm.method, kind: arm.kind, type: rec.type, ms: row.times.ms, spendable: rec.spendableUtxos, machine: ctx.machineOf ? ctx.machineOf(index) : null, inputs: rec.inputs, outcome: rec.outcome });
+        (ctx.adaTimings && isAdaOnly(t) ? ctx.adaTimings : ctx.timings).add({ method: arm.method, kind: arm.kind, type: rec.type, ms: row.times.ms, spendable: rec.spendableUtxos, machine: ctx.machineOf ? ctx.machineOf(index) : null, inputs: rec.inputs, outcome: rec.outcome });
       }
     }
     return t;
@@ -733,7 +790,8 @@ export async function readStudy(rawOptions) {
 }
 
 // The census rows of the study (census/census.jsonl and census-run.json),
-// with `coin` as a BigInt where the row carries it.
+// with `coin` as a BigInt where the row carries it, and `active` where the
+// census stage read it from the study tables.
 export function readCensus(ctx) {
   const dir = join(ctx.studyDir, 'census');
   const run = readJson(join(dir, 'census-run.json'), 'census-run.json');
@@ -742,6 +800,7 @@ export function readCensus(ctx) {
   const rows = readFileSync(path, 'utf8').split('\n').filter((l) => l.length).map((l) => {
     const r = JSON.parse(l);
     for (const k of ['wallet', 'utxos', 'tokenUtxos', 'largestValueBytes', 'nearCap50', 'nearCap80', 'nearCap90', 'lockedAda', 'excessAda']) if (r[k] === undefined) refuse(`a census row without ${k}`);
+    if (r.active !== undefined && typeof r.active !== 'boolean') refuse('a census row whose active is neither true nor false');
     return { ...r, lockedAda: BigInt(r.lockedAda), excessAda: BigInt(r.excessAda), coin: r.coin === undefined || r.coin === null ? null : BigInt(r.coin) };
   });
   return { valueLimit: run.valueLimit, rows };

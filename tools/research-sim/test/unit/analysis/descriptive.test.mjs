@@ -230,42 +230,41 @@ const censusRows = () =>
     return { wallet: `c${i}`, utxos: i, tokenUtxos: i <= 12 ? 1 : 0, largestValueBytes: 100 * i, nearCap50: i >= 10, nearCap80: i >= 19, nearCap90: i === 20, lockedAda: BigInt(i <= 12 ? i * 1000000 : 0), excessAda: BigInt(i <= 12 ? 500000 : 0), coin: BigInt(i) * 10000000n };
   });
 
-test('census: type-7 quantiles of the UTxO count over all 20 eligible wallets, by hand', () => {
+test('census: type-7 quantiles of the UTxO count over a population of 20 wallets, by hand', () => {
   // Sorted 1..20, h = 19 p. p1: h 0.19, 1.19. p5: 0.95, 1.95. p10: 1.9, 2.9. p25: 4.75 between 5 and 6, 5.75.
   // p50: 9.5, 10.5. p75: 14.25, 15.25. p90: 17.1 between 18 and 19, 18.1. p95: 18.05, 19.05. p99: 18.81, 19.81.
-  const c = runCensus(censusRows());
-  const q = c.populations.allEligible.quantities.utxos.quantiles;
+  const c = censusSummary(censusRows());
+  const q = c.quantities.utxos.quantiles;
   const want = { p1: 1.19, p5: 1.95, p10: 2.9, p25: 5.75, p50: 10.5, p75: 15.25, p90: 18.1, p95: 19.05, p99: 19.81 };
   for (const [k, v] of Object.entries(want)) near(q[k], v, 1e-9);
   // Locked ADA, eight zeros then 1..12 million: p50: h 9.5 between index 9 (2,000,000) and index 10 (3,000,000): 2,500,000.
-  near(c.populations.allEligible.quantities.lockedAda.quantiles.p50, 2500000, 1e-6);
+  near(c.quantities.lockedAda.quantiles.p50, 2500000, 1e-6);
 });
 
 test('census: bins of powers of two merged from the tails inward until every cell holds the minimum', () => {
   // UTxO counts 1..20: [1,2) 1, [2,4) 2, [4,8) 4, [8,16) 8, [16,32) 5.
   const rows = censusRows();
   // Minimum 10: [1,2) joins [2,4) (3), then [4,8) (7), then [8,16) (15); [16,32) has 5 and joins it: one cell of 20.
-  assert.deepEqual(runCensus(rows).populations.allEligible.quantities.utxos.bins, [{ from: 1, to: 32, n: 20 }]);
+  assert.deepEqual(censusSummary(rows).quantities.utxos.bins, [{ from: 1, to: 32, n: 20 }]);
   // Minimum 5: 1, 3, 7 merge into [1,8) = 7; [8,16) = 8 and [16,32) = 5 stand.
-  assert.deepEqual(runCensus(rows, { minWallets: 5 }).populations.allEligible.quantities.utxos.bins, [{ from: 1, to: 8, n: 7 }, { from: 8, to: 16, n: 8 }, { from: 16, to: 32, n: 5 }]);
+  assert.deepEqual(censusSummary(rows, { minWallets: 5 }).quantities.utxos.bins, [{ from: 1, to: 8, n: 7 }, { from: 8, to: 16, n: 8 }, { from: 16, to: 32, n: 5 }]);
 });
 
 test('census: ADA bins of the collateral report, merged from the tails with the middle joining the smaller neighbor, by hand', () => {
-  // Locked ADA of all 20 wallets: eight zeros, then 1..12 ADA. Bins [0,1) 8, [1,2) 1, [2,5) 3 (2, 3, 4), [5,10) 5 (5..9), [10,20) 3 (10, 11, 12), the rest 0.
+  // Locked ADA of the 20 wallets: eight zeros, then 1..12 ADA. Bins [0,1) 8, [1,2) 1, [2,5) 3 (2, 3, 4), [5,10) 5 (5..9), [10,20) 3 (10, 11, 12), the rest 0.
   // Minimum 5: the empty bins at the high end join inward until [10,20) is the last (3), which joins [5,10): [5, open) 8.
   // Then [1,2) (1) joins [2,5): [1,5) 4, which is the middle of three and joins the lower neighbor on a tie of 8 and 8: [0,5) 12.
-  const bins = runCensus(censusRows(), { minWallets: 5 }).populations.allEligible.quantities.lockedAda.bins;
+  const bins = censusSummary(censusRows(), { minWallets: 5 }).quantities.lockedAda.bins;
   assert.deepEqual(bins, [{ fromLovelace: '0', toLovelace: '5000000', n: 12 }, { fromLovelace: '5000000', toLovelace: null, n: 8 }]);
 });
 
-test('census: both populations are labeled, and the shares near the cap and the ADA-weighted shares come out by hand', () => {
-  const c = runCensus(censusRows());
-  const all = c.populations.allEligible;
-  const tok = c.populations.tokenHolding;
+test('census: the shares near the cap and the ADA-weighted shares of a population and of the token-holding group come out by hand', () => {
+  const all = censusSummary(censusRows());
+  const tok = runCensus(censusRows()).populations.tokenHolding;
   assert.equal(all.n, 20);
   assert.equal(tok.n, 12);
-  assert.ok(all.label && tok.label && all.label !== tok.label);
-  // Near the cap, all: 50% line from i = 10 is 11 wallets, 80% line 2, 90% line 1. Token holders (i <= 12): 3, 0, 0 of 12.
+  assert.ok(tok.label);
+  // Near the cap, all 20: 50% line from i = 10 is 11 wallets, 80% line 2, 90% line 1. Token holders (i <= 12): 3, 0, 0 of 12.
   assert.deepEqual(all.nearCap, { nearCap50: { n: 11, share: 0.55 }, nearCap80: { n: 2, share: 0.1 }, nearCap90: { n: 1, share: 0.05 } });
   assert.deepEqual(tok.nearCap, { nearCap50: { n: 3, share: 0.25 }, nearCap80: { n: 0, share: 0 }, nearCap90: { n: 0, share: 0 } });
   // Coin 10,000,000 x (1 + ... + 20) = 2,100,000,000; locked 78,000,000 (1 + ... + 12); excess 12 x 500,000 = 6,000,000.
@@ -283,7 +282,7 @@ test('census: both populations are labeled, and the shares near the cap and the 
 test('census: a row without coin is left out of the ADA-weighted sums and counted; under ten wallets nothing is estimated', () => {
   const rows = censusRows();
   rows[0].coin = null;
-  const a = runCensus(rows).populations.allEligible.adaWeighted;
+  const a = censusSummary(rows).adaWeighted;
   // Row 1 (10,000,000 coin, 1,000,000 locked, 500,000 excess) is out: 2,090,000,000, 77,000,000 and 5,500,000.
   assert.equal(a.walletsWithoutCoin, 1);
   assert.equal(a.wallets, 19);
@@ -444,7 +443,7 @@ test('every bootstrap cell has a name under its own prefix, unique but for the H
   }
   assert.equal(new Set(names).size, names.length);
   assert.equal(new Set(h11).size, h11.length);
-  assert.ok(d.h8.populations.allEligible.n === 20);
+  assert.deepEqual([d.h8.populations.tokenHolding.n, d.h8.populations.adaOnly.n], [12, 8]);
 });
 
 test('results are identical at 1, 2 and 4 workers', async () => {
