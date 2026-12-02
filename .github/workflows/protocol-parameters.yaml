@@ -10,6 +10,8 @@ on:
 
 jobs:
   publish:
+    # A manual run from another branch would publish that branch's files.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -24,3 +26,38 @@ jobs:
           aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
       - name: Publish
         run: node scripts/publish-protocol-parameters.mjs --out "$RUNNER_TEMP/protocol-parameters" --upload "s3://${{ secrets.AWS_S3_BUCKET }}"
+
+  # The staging site reads its own copy, written by staging's publisher. Its own
+  # job, so a staging failure never holds back production's files.
+  publish-staging:
+    runs-on: ubuntu-latest
+    env:
+      STAGING_BUCKET: ${{ secrets.STAGING_S3_BUCKET }}
+      PRODUCTION_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+    steps:
+      # The same check as the staging deploy's.
+      - name: Check the staging bucket
+        run: |
+          if ! printf '%s' "$STAGING_BUCKET" | grep -Eq '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'; then
+            echo "The repository secret STAGING_S3_BUCKET must be a bare bucket name (no s3://, no slash)"; exit 1
+          fi
+          prod=${PRODUCTION_BUCKET#s3://}; prod=${prod%%/*}
+          if [ -z "$prod" ]; then
+            echo "AWS_S3_BUCKET reads empty, so the staging bucket cannot be told apart from production's"; exit 1
+          fi
+          if [ "$STAGING_BUCKET" = "$prod" ]; then
+            echo "STAGING_S3_BUCKET names the production bucket"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: staging
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
+      - name: Publish
+        run: node scripts/publish-protocol-parameters.mjs --out "$RUNNER_TEMP/protocol-parameters" --upload "s3://$STAGING_BUCKET"

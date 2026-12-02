@@ -1,0 +1,24 @@
+name: Route
+
+# Main takes pull requests from this repository's staging branch only. Required
+# by the protect-main ruleset, so a pull request from any other branch cannot
+# merge into main.
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  from-staging:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" != staging ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "Pull requests into main come from staging. Open this one against staging instead."
+            exit 1
+          fi
+          echo "From staging."
