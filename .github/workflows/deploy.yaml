@@ -3,10 +3,33 @@ name: Deploy to AWS
 on:
   push:
     branches: [main]
+    # Only what the build or this job reads. A merge that changes none of these
+    # (research tools, documentation) leaves the site as it is; run the workflow
+    # by hand to deploy anyway.
+    paths:
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".nvmrc"
+      - ".browserslistrc"
+      - ".eslintrc.js"
+      - "babel.config.js"
+      - "jsconfig.json"
+      - "vue.config.js"
+      - "scripts/publish-protocol-parameters.mjs"
+      - ".github/workflows/deploy.yaml"
   workflow_dispatch:
+
+# Two syncs with --delete at once could each remove the other's new files.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    # A manual run from another branch would publish that branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:

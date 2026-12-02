@@ -1,0 +1,73 @@
+name: Deploy to staging
+
+on:
+  push:
+    branches: [staging]
+    # The same files as the production deploy, so the staging site is what
+    # promoting staging to main would deploy.
+    paths:
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".nvmrc"
+      - ".browserslistrc"
+      - ".eslintrc.js"
+      - "babel.config.js"
+      - "jsconfig.json"
+      - "vue.config.js"
+      - "scripts/publish-protocol-parameters.mjs"
+      - ".github/workflows/deploy-staging.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    environment: staging
+    # The bucket is only ever STAGING_S3_BUCKET, a repository secret (the
+    # scheduled parameters job reads it too); the AWS keys are the production
+    # deploy's, so the check below is all that keeps this job off production.
+    env:
+      STAGING_BUCKET: ${{ secrets.STAGING_S3_BUCKET }}
+      PRODUCTION_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+    steps:
+      # A missing secret reads as empty, and `sync --delete` removes whatever
+      # the build does not hold: refuse anything but a bare bucket name that
+      # differs from production's.
+      - name: Check the staging bucket
+        run: |
+          if ! printf '%s' "$STAGING_BUCKET" | grep -Eq '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'; then
+            echo "The repository secret STAGING_S3_BUCKET must be a bare bucket name (no s3://, no slash)"; exit 1
+          fi
+          prod=${PRODUCTION_BUCKET#s3://}; prod=${prod%%/*}
+          if [ -z "$prod" ]; then
+            echo "AWS_S3_BUCKET reads empty, so the staging bucket cannot be told apart from production's"; exit 1
+          fi
+          if [ "$STAGING_BUCKET" = "$prod" ]; then
+            echo "STAGING_S3_BUCKET names the production bucket"; exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+      - run: npm ci
+      - name: Build
+        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
+      - name: Publish protocol parameters
+        continue-on-error: true
+        run: node scripts/publish-protocol-parameters.mjs --out "$RUNNER_TEMP/protocol-parameters" --upload "s3://$STAGING_BUCKET"
+      - name: Sync to S3
+        run: aws s3 sync dist/ "s3://$STAGING_BUCKET" --acl public-read --delete --exclude "protocol-parameters/*"
