@@ -12,7 +12,7 @@ The following brand assets are covered by neither license. Its owner reserves al
 - src/assets/unfrackit.svg and src/assets/unfrackitinv.svg: the UnFrack.It logo, owned by Adam K. Dean.
 - public/favicon.png, public/favicon.svg, public/apple-touch-icon.png, public/icon-192.png, public/icon-512.png and public/icon-maskable-512.png: the UnFrack.It app mark, drawn from the UnFrack.It logo, owned by Adam K. Dean.
 - src/assets/dripdropz.svg and src/assets/logo.svg: the DripDropz mark, owned by DripDropz, LLC.
-- public/og.png: the image and its UnFrack.It wordmark are owned by Adam K. Dean; the DripDropz mark and name shown in it are owned by DripDropz, LLC.
+- public/og.png: the image and its UnFrack.It wordmark are owned by Adam K. Dean.
 
 The vendored third-party builds in src/lib/ and public/wasm/ remain under their upstream licenses:
 
