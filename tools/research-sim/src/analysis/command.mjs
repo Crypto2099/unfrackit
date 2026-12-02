@@ -14,9 +14,17 @@
 // (exploration) or every sampled wallet (confirmation). H-8's census keeps every
 // eligible wallet. A synthetic-plan study takes no split: every wallet enters,
 // in group B0 at weight 1, and sizing runs with those wallets as the pilot.
+// The split's wallets of the recent frame's ADA-only kind (the ADA-only pilot
+// in the exploration split, the ADA-only sample in the confirmation split)
+// are reported apart, under results.json `adaOnly` (ada-only.mjs), when the
+// recent frame's draw holds that kind, and their build times apart under
+// timings.json `adaOnly`; every other figure, verdict, the sizing and the
+// build times under timings.json `windows` are computed on the token-holding
+// wallets alone.
 //
 // Outputs (directory 0700, files 0600):
-//   results.json   every figure, as canonical JSON; no wallet id, path, time of
+//   results.json   every figure, as canonical JSON (the ADA-only sample's under
+//                  `adaOnly`, with its own stopped jobs); no wallet id, path, time of
 //                  day, host fact or wall-clock value, except that `stopped`
 //                  names each stopped job's machine label and times. It lists the
 //                  replay jobs stopped at the 24-hour limit, which stand beside
@@ -28,7 +36,10 @@
 //   sizing.json    the sizing by simulation (an exploration or synthetic run)
 //   timings.json   the build times per machine, each from the wallets that
 //                  machine completed, and the machines that ran the stages, the
-//                  only output that carries a host fact or a time
+//                  only output that carries a host fact or a time; the
+//                  token-holding wallets' under `windows`, and, when the recent
+//                  stage holds ADA-only wallets of the split, theirs apart under
+//                  `adaOnly` with the same breakdowns
 //   inputs.json    each input file by role with its SHA-256, the code
 //                  manifest's SHA-256, Node's version and the options that
 //                  change a figure
@@ -40,11 +51,12 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { formatHashList } from '../hash.mjs';
 import { ensureDir, writePrivate } from '../history/paths.mjs';
-import { AnalysisRefusal, checkOptions, openStudy, walletTables, readCensus, SIZE_GROUPS, armIds } from './read.mjs';
+import { AnalysisRefusal, checkOptions, openStudy, walletTables, readCensus, SIZE_GROUPS, armIds, isAdaOnly, adaOnlyKindOf, DRAW_KINDS } from './read.mjs';
 import { runQuestions, studyLibraries } from './questions.mjs';
 import { buildVerdicts, renderVerdicts } from './verdicts.mjs';
 import { runItems } from './items.mjs';
 import { runDescriptive, runCensus } from './descriptive.mjs';
+import { runAdaOnly } from './ada-only.mjs';
 import { runSizing, renderSizing } from './sizing.mjs';
 import { TimingCollector, readMachines, readAttribution } from './timings.mjs';
 import { RESAMPLES } from './stats.mjs';
@@ -114,7 +126,26 @@ function carried(path, what) {
 // What the stage's draw and the wallets read say about who entered (section 7.7),
 // without a wallet id: the draw's counts, the files and wallets by stage, the
 // kept wallets by size group, capped ones and the replay's refusals per arm.
-function flowOf(ctx, tables, window) {
+// `tables` are the token-holding wallets; the history files and the stage's
+// kept wallets count the ADA-only ones too, and `historyFilesAdaOnly` and
+// `stage.adaOnly` say how many when there are any (a history-run.json run
+// names its draw kind).
+function flowOf(ctx, tables, window, adaOnlyKept = 0) {
+  const hr = ctx.historyRun;
+  const runs = hr ? (hr.runs || []).filter((r) => r.window === window) : null;
+  const adaFiles = runs ? runs.filter((r) => Object.hasOwn(DRAW_KINDS, r.kind) && DRAW_KINDS[r.kind].adaOnly).length : 0;
+  return {
+    window,
+    draw: ctx.draw || null,
+    historyFiles: runs ? runs.length : null,
+    ...(adaFiles > 0 ? { historyFilesAdaOnly: adaFiles } : {}),
+    stage: { wallets: ctx.flow.stage, dropped: ctx.flow.dropped, otherSplit: ctx.flow.otherSplit, kept: ctx.flow.kept, ...(adaOnlyKept > 0 ? { adaOnly: adaOnlyKept } : {}) },
+    ...tableFlow(tables)
+  };
+}
+
+// The kept wallets by size group, the capped ones and the replay's refusals per arm.
+function tableFlow(tables) {
   const byGroup = {};
   const refused = {};
   let capped = 0;
@@ -129,31 +160,34 @@ function flowOf(ctx, tables, window) {
       refused[id].refusedRuns += r;
     }
   }
-  const hr = ctx.historyRun;
   return {
-    window,
-    draw: ctx.draw || null,
-    historyFiles: hr ? (hr.runs || []).filter((r) => r.window === window).length : null,
-    stage: { wallets: ctx.flow.stage, dropped: ctx.flow.dropped, otherSplit: ctx.flow.otherSplit, kept: ctx.flow.kept },
     keptByGroup: Object.fromEntries(Object.keys(byGroup).sort().map((g) => [g, byGroup[g]])),
     capped,
     refusedByArm: Object.fromEntries(Object.keys(refused).sort((a, b) => armIds().indexOf(a) - armIds().indexOf(b)).map((k) => [k, refused[k]]))
   };
 }
 
-// A window's tables read, the timings collected, the stream ended.
+// A window's tables read, the timings collected, the stream ended. `tables`
+// are the token-holding wallets, `adaTables` the ADA-only ones (the recent
+// window only); `timings` are the token-holding wallets' build times, and
+// `adaTimings` the ADA-only wallets', null when there are none.
 async function readWindow(ctx, say) {
   ctx.timings = new TimingCollector();
+  ctx.adaTimings = new TimingCollector();
   const attribution = readAttribution(ctx.stageDir);
   ctx.machineOf = attribution.labelOf;
-  const tables = [];
-  for await (const t of walletTables(ctx)) tables.push(t);
-  say(`read ${ctx.options.window}: ${ctx.flow.stage} wallets in the stage, ${tables.length} kept`);
+  const all = [];
+  for await (const t of walletTables(ctx)) all.push(t);
+  say(`read ${ctx.options.window}: ${ctx.flow.stage} wallets in the stage, ${all.length} kept`);
+  const tables = all.filter((t) => !isAdaOnly(t));
+  const adaTables = all.filter(isAdaOnly);
   const summary = ctx.timings.summary(attribution.machines);
+  const adaSummary = adaTables.length ? ctx.adaTimings.summary(attribution.machines) : null;
   ctx.timings = null;
+  ctx.adaTimings = null;
   ctx.machineOf = null;
   const stopped = tables.flatMap((t) => t.stopped);
-  return { tables, timings: summary, machines: readMachines(ctx.stageDir), flow: flowOf(ctx, tables, ctx.options.window), stopped };
+  return { tables, adaTables, timings: summary, adaTimings: adaSummary, machines: readMachines(ctx.stageDir), flow: flowOf(ctx, tables, ctx.options.window, adaTables.length), stopped, adaStopped: adaTables.flatMap((t) => t.stopped) };
 }
 
 // The stopped pairs of a window by library: the (wallet, library) pairs with a
@@ -250,7 +284,21 @@ async function analyzeRecent(ctxRecent, base, n, census, synthetic, say) {
     say('sizing');
     sizing = await runSizing(tables, sampleCounts(ctxRecent, tables), { workers: base.workers, samples: n.sizingSamples, resamples: n.sizingResamples, libraries });
   }
-  return { wallets: tables.length, libraries, stopped: w.stopped, flow: w.flow, timings: { ...w.timings, machines: w.machines }, recent, census: censusResult, sensitivity: sens, verdicts, sizing, files: stageInputs(ctxRecent, 'recent') };
+
+  // The split's ADA-only kind, when the recent frame's draw holds it (the
+  // reader refuses an ADA-only wallet whose kind the draw does not hold).
+  let adaOnly;
+  const kind = synthetic ? null : adaOnlyKindOf(base.split);
+  const level = kind && ctxRecent.draw ? ctxRecent.draw[DRAW_KINDS[kind].level] : null;
+  if (level) {
+    say(`the ${DRAW_KINDS[kind].label}: ${w.adaTables.length} wallets`);
+    adaOnly = await runAdaOnly(w.adaTables, { kind, level, workers: base.workers, resamples: n.resamples });
+    adaOnly.flow = tableFlow(w.adaTables);
+    adaOnly.stopped = w.adaStopped;
+    if (w.adaStopped.length) adaOnly.stoppedByLibrary = stoppedPairs(w.adaStopped);
+  }
+  const adaTimings = w.adaTimings ? { kind: synthetic ? null : adaOnlyKindOf(base.split), window: 'recent', ...w.adaTimings } : null;
+  return { wallets: tables.length, libraries, stopped: w.stopped, flow: w.flow, timings: { ...w.timings, machines: w.machines }, adaTimings, recent, census: censusResult, sensitivity: sens, verdicts, sizing, adaOnly, files: stageInputs(ctxRecent, 'recent') };
 }
 
 // The peak window: read, then questions 1 and 2, items and H-7/H-9/H-11 with the 'peak' suffix.
@@ -293,11 +341,13 @@ export async function cmdAnalyze(o) {
   results.libraries = libraries;
   results.flow.recent = recent.flow;
   timings.windows.recent = recent.timings;
+  if (recent.adaTimings) timings.adaOnly = recent.adaTimings;
   results.recent = recent.recent;
   results.census = recent.census;
   results.sensitivity = recent.sensitivity;
   results.stopped.push(...recent.stopped);
   if (recent.stopped.length) stoppedByWindow.recent = stoppedPairs(recent.stopped);
+  if (recent.adaOnly) results.adaOnly = recent.adaOnly;
   const walletsRecent = recent.wallets;
   Object.assign(files, recent.files);
 

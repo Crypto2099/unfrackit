@@ -32,8 +32,8 @@
 // transaction, `draw.historyHi`: the header's window range ends there, the
 // end state is the state after that transaction, the marks run to that
 // transaction's block time (`window.endTime`), and the end record says
-// `capped`. The header's `draw` carries the extraction's kind (random sample or
-// pilot), size group, window
+// `capped`. The header's `draw` carries the extraction's kind (random sample,
+// pilot, ADA-only sample or ADA-only pilot), size group, window
 // transaction count, capped flag and history end for the wallet and frame
 // (null when the wallet is not in that frame's sample).
 //

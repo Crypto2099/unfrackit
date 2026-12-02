@@ -278,7 +278,7 @@ function diffEnd(armA, armB, broadcast, metric) {
 
 const POPULATIONS = Object.freeze({ all: () => true, capped: (t) => t.capped === true, uncapped: (t) => t.capped !== true });
 
-function endSpecs(tables, libraries, populations) {
+function endSpecs(tables, libraries, populations, metrics = END_METRICS, differences = true) {
   const specs = [];
   const present = armIds().filter((id) => {
     const m = id.split('/')[0];
@@ -291,9 +291,10 @@ function endSpecs(tables, libraries, populations) {
     diffs.push({ name: `${lib}/rule-on-minus-own`, a: [RULE_METHOD, 'on'], b: [lib, 'own'], broadcast: 'a' });
   }
   diffs.push({ name: 'rule/off-minus-on', a: [RULE_METHOD, 'off'], b: [RULE_METHOD, 'on'], broadcast: null });
+  if (!differences) diffs.length = 0;
   for (const pop of populations) {
     const sub = tables.filter(POPULATIONS[pop]);
-    for (const metric of END_METRICS) {
+    for (const metric of metrics) {
       for (const statistic of ['mean', 'median']) {
         for (const id of present) {
           const spec = { base: `end-state/${id}/${metric}/${statistic}/${pop}`, meta: { item: 'end-state', arm: id, metric, population: pop }, statistic, sizeable: pop === 'all', whole: true };
@@ -388,8 +389,13 @@ const cellOfResult = (spec, scope, name, res, suppress) => {
 //     counts: { <scope>: { chains: { on, off }, unpriced } } }
 // `scope` is { kind: 'main' } or a breakdown { kind: 'size'|'type'|'frag',
 // label }. Cells come in a fixed order, so equal tables give equal bytes at any
-// worker count.
-export async function runItems(tables, { workers = 1, resamples, libraries = studyLibraries(tables), suffix = '', flag = 'fragmented' } = {}) {
+// worker count. For the ADA-only sample (ada-only.mjs): `endMetrics` names the
+// end-state metrics computed, `endPopulations` the populations of the end
+// states (all, capped, uncapped), `endDifferences` false leaves out the
+// end-state differences between arms, `sizeOf` gives a table's size group
+// where its `group` is the bootstrap's one group, `types` false leaves out the
+// breakdown by spend type, and `flag` null the breakdown by the flag.
+export async function runItems(tables, { workers = 1, resamples, libraries = studyLibraries(tables), suffix = '', flag = 'fragmented', endMetrics = END_METRICS, endPopulations = Object.keys(POPULATIONS), endDifferences = true, sizeOf = (t) => t.group, types = true } = {}) {
   const opts = { workers, levels: [Number(LEVEL)], ...(resamples === undefined ? {} : { resamples }) };
   const planned = []; // { spec, scope, name, suppress }
   const absent = [];
@@ -398,7 +404,7 @@ export async function runItems(tables, { workers = 1, resamples, libraries = stu
   const plan = (spec, scope, seg, suppress) => planned.push({ spec, scope, name: nm(spec.base, seg), suppress: suppress && spec.entries.length < MIN_CELL_WALLETS });
 
   // The whole sample.
-  const mainSpecs = [...valueSpecs(tables, libraries, { primary: true, absorption: true }), ...endSpecs(tables, libraries, Object.keys(POPULATIONS))];
+  const mainSpecs = [...valueSpecs(tables, libraries, { primary: true, absorption: true }), ...endSpecs(tables, libraries, endPopulations, endMetrics, endDifferences)];
   for (const spec of mainSpecs) if (spec.whole) plan(spec, { kind: 'main' }, '', !!spec.meta.population && spec.meta.population !== 'all');
   counts.main = { chains: { on: chainSummary(tables, 'on'), off: chainSummary(tables, 'off') }, unpriced: unpricedCounts(tables) };
 
@@ -406,10 +412,10 @@ export async function runItems(tables, { workers = 1, resamples, libraries = stu
   for (const spec of mainSpecs) {
     if (!spec.sizeable) continue;
     const per = {};
-    for (const e of spec.entries) per[e.group] = (per[e.group] || 0) + 1;
+    for (const e of spec.entries) per[sizeOf(e.t)] = (per[sizeOf(e.t)] || 0) + 1;
     const merged = mergeSizeGroups(per);
     for (const cell of merged.cells) {
-      const sub = { ...spec, entries: spec.entries.filter((e) => cell.groups.includes(e.group)) };
+      const sub = { ...spec, entries: spec.entries.filter((e) => cell.groups.includes(sizeOf(e.t))) };
       plan(sub, { kind: 'size', label: cell.label }, `size/${cell.label}`, false);
     }
     // A merge that reaches B0 leaves only the whole-sample cell; the breakdown is marked absent.
@@ -420,13 +426,13 @@ export async function runItems(tables, { workers = 1, resamples, libraries = stu
   // primary outcomes and the absorption cells through runQuestions.
   const questionCells = [];
   const scopes = [];
-  for (const type of spendTypes(tables)) scopes.push({ kind: 'type', label: type, tables: tables.map((t) => restrictTable(t, (s) => s.type === type)), end: false });
-  if (tables.some((t) => typeof t.flags[flag] === 'boolean')) {
+  if (types) for (const type of spendTypes(tables)) scopes.push({ kind: 'type', label: type, tables: tables.map((t) => restrictTable(t, (s) => s.type === type)), end: false });
+  if (flag !== null && tables.some((t) => typeof t.flags[flag] === 'boolean')) {
     for (const yes of [true, false]) scopes.push({ kind: 'frag', label: yes ? 'yes' : 'no', tables: tables.filter((t) => t.flags[flag] === yes), end: true });
   }
   for (const sc of scopes) {
     const seg = `${sc.kind}/${sc.label}`;
-    const specs = [...valueSpecs(sc.tables, libraries, { primary: false, absorption: false }), ...(sc.end ? endSpecs(sc.tables, libraries, ['all']) : [])];
+    const specs = [...valueSpecs(sc.tables, libraries, { primary: false, absorption: false }), ...(sc.end ? endSpecs(sc.tables, libraries, ['all'], endMetrics, endDifferences) : [])];
     for (const spec of specs) plan(spec, { kind: sc.kind, label: sc.label }, seg, true);
     counts[seg] = { chains: { on: chainSummary(sc.tables, 'on'), off: chainSummary(sc.tables, 'off') }, unpriced: unpricedCounts(sc.tables) };
     questionCells.push({ sc, seg });

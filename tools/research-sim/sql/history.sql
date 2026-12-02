@@ -274,7 +274,8 @@ SELECT u.usage,
        -- per-wallet flags fragmented, franken_any, franken_no_cospend,
        -- unfrackit_user, evolution_tidied and prior_treated, and
        -- study.draw_group and study.draw_summary with the columns read below,
-       -- the two tables' kind (random sample or pilot) among them.
+       -- the two tables' kind (random sample, pilot, ADA-only sample or
+       -- ADA-only pilot) among them.
        -- Eighteen columns in all; the catalog needs no privilege on the tables.
        (SELECT count(*)
           FROM pg_attribute a
@@ -289,7 +290,10 @@ SELECT u.usage,
 -- The extraction's study tables (tools/research-corpus, sql/draw.sql,
 -- franken.sql, txo.sql), read when this role can read them: the
 -- sampled and pilot wallets with their split and the reconstruction check's exclusion,
--- the franken flags, and the life table's UTxO set at T.
+-- the franken flags, and the life table's UTxO set at T. The extraction's
+-- kinds are 'random' (a frame's sample), 'pilot' (a frame's pilot),
+-- 'ada_only' (the recent frame's ADA-only sample) and 'ada_only_pilot' (its
+-- ADA-only pilot); the ADA-only kinds have rows in the recent frame only.
 -- @query study_samples
 SELECT s.sa_id, bool_or(s.kind = 'random') AS random,
        bool_or(s.kind = 'random' AND s.frame = 'recent') AS random_recent,
@@ -298,30 +302,33 @@ SELECT s.sa_id, bool_or(s.kind = 'random') AS random,
        bool_or(s.kind = 'pilot') AS pilot,
        bool_or(s.kind = 'pilot' AND s.frame = 'recent') AS pilot_recent,
        bool_or(s.kind = 'pilot' AND s.frame = 'peak') AS pilot_peak,
+       bool_or(s.kind = 'ada_only' AND s.frame = 'recent') AS ada_only_recent,
+       bool_or(s.kind = 'ada_only_pilot' AND s.frame = 'recent') AS ada_only_pilot_recent,
        max(s.split) AS split, bool_or(coalesce(s.reconstruction_excluded, false)) AS excluded
   FROM study.sample s
  GROUP BY s.sa_id
  ORDER BY s.sa_id;
 
--- The draw fields of each sampled or pilot wallet and frame (study.sample);
--- kind says which. A wallet is in one kind only.
+-- The draw fields of each wallet of the four kinds and each frame
+-- (study.sample); kind says which. A wallet is in one kind per frame.
 -- @query study_sample_draw
 SELECT s.sa_id, s.frame, s.kind, s.size_group, s.n_window_tx, s.capped, s.history_hi,
        s.fragmented, s.franken_any, s.franken_no_cospend, s.unfrackit_user, s.evolution_tidied, s.prior_treated
   FROM study.sample s
- WHERE s.kind IN ('random', 'pilot')
+ WHERE s.kind IN ('random', 'pilot', 'ada_only', 'ada_only_pilot')
  ORDER BY s.sa_id, s.frame;
 
 -- D_k, A_k and the quota of each frame, kind and size group, and each frame
--- and kind's quota scale, sample size (the pilot's size for the pilot) and
--- history cap.
+-- and kind's quota scale, sample size (the pilot's size for the pilot, the
+-- ADA-only kinds' sizes for theirs), history cap and stopping point (the draw
+-- rank the kind stopped at).
 -- @query study_draw_groups
 SELECT g.frame, g.kind, g.size_group, g.quota, g.n_drawn, g.n_taken
   FROM study.draw_group g
  ORDER BY g.frame, g.kind, g.size_group;
 
 -- @query study_draw_summary
-SELECT d.frame, d.kind, d.quota_scale::text AS quota_scale, d.sample_n, d.history_cap
+SELECT d.frame, d.kind, d.quota_scale::text AS quota_scale, d.sample_n, d.history_cap, d.k_stop
   FROM study.draw_summary d
  ORDER BY d.frame, d.kind;
 

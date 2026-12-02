@@ -210,10 +210,13 @@ export const DRAW_MISSING = 'refusing: the extraction run lacks the size groups,
 
 // The extraction's sample rows by wallet, when its study tables are
 // readable: { split, excluded, random, randomRecent, randomPeak, stratumRecent,
-// draw }. `random` is the random sample of either frame; the two frames'
-// memberships and the recent frame's purposive strata are beside it. `draw`
-// holds the wallet's size group, window transaction count, capped flag and
-// history end per frame ({ recent, peak }), with the frame's history cap.
+// pilot, pilotRecent, pilotPeak, adaOnly, adaOnlyPilot, draw }. `random` is
+// the random sample of either frame; the two frames' memberships and the
+// recent frame's purposive strata are beside it; `pilot` likewise for the
+// pilots; `adaOnly` and `adaOnlyPilot` the recent frame's ADA-only sample and
+// ADA-only pilot. `draw` holds the wallet's kind, size group, window
+// transaction count, capped flag and history end per frame ({ recent, peak }),
+// with the frame's history cap.
 // Refuses an extraction run without the draw's columns (studyReadable).
 export async function studySamples(ctx) {
   if (!(await studyReadable(ctx))) return null;
@@ -225,17 +228,38 @@ export async function studySamples(ctx) {
   return m;
 }
 
+// The extraction's kinds of study.sample, study.draw_group and
+// study.draw_summary, each with the key its run-level record sits under
+// (drawRunLevel; null for the sample, whose fields are the frame's own) and
+// its split: a frame's sample and pilot, and the recent frame's ADA-only
+// sample and ADA-only pilot (pre-registration section 5.4). A row without a
+// kind is the sample's.
+export const DRAW_KINDS = Object.freeze({
+  random: Object.freeze({ level: null, split: 'confirmation' }),
+  pilot: Object.freeze({ level: 'pilot', split: 'exploration' }),
+  ada_only: Object.freeze({ level: 'adaOnly', split: 'confirmation' }),
+  ada_only_pilot: Object.freeze({ level: 'adaOnlyPilot', split: 'exploration' })
+});
+export const ADA_ONLY_KINDS = Object.freeze(['ada_only', 'ada_only_pilot']);
+
+// A row's kind, checked: one of DRAW_KINDS, 'random' when the row has none.
+function kindOf(r, table) {
+  const kind = r.kind === undefined || r.kind === null ? 'random' : r.kind;
+  if (!Object.hasOwn(DRAW_KINDS, kind)) throw new Error(`${table} holds a row of the kind ${JSON.stringify(kind)}, which this tool does not read`);
+  return kind;
+}
+
 // The `study_samples` rows as a map by wallet, with the `study_sample_draw`
 // rows (one per wallet and frame) and the run-level record (drawRunLevel)
 // that gives each frame's history cap.
 export function samplesFromRows(rows, drawRows = [], runLevel = null) {
   const m = new Map();
-  for (const r of rows) m.set(Number(r.sa_id), { split: r.split, excluded: r.excluded, random: r.random, randomRecent: r.random_recent, randomPeak: r.random_peak, stratumRecent: r.stratum_recent, pilot: r.pilot === true, pilotRecent: r.pilot_recent === true, pilotPeak: r.pilot_peak === true, draw: {} });
+  for (const r of rows) m.set(Number(r.sa_id), { split: r.split, excluded: r.excluded, random: r.random, randomRecent: r.random_recent, randomPeak: r.random_peak, stratumRecent: r.stratum_recent, pilot: r.pilot === true, pilotRecent: r.pilot_recent === true, pilotPeak: r.pilot_peak === true, adaOnly: r.ada_only_recent === true, adaOnlyPilot: r.ada_only_pilot_recent === true, draw: {} });
   for (const r of drawRows) {
     const s = m.get(Number(r.sa_id));
     if (!s) continue;
     const cap = runLevel && runLevel[r.frame] ? runLevel[r.frame].historyCap : undefined;
-    s.draw[r.frame] = { kind: r.kind === 'pilot' ? 'pilot' : 'random', sizeGroup: r.size_group, nWindowTx: Number(r.n_window_tx), capped: r.capped === true, historyHi: Number(r.history_hi), historyCap: cap };
+    s.draw[r.frame] = { kind: kindOf(r, 'study.sample'), sizeGroup: r.size_group, nWindowTx: Number(r.n_window_tx), capped: r.capped === true, historyHi: Number(r.history_hi), historyCap: cap };
     for (const k of DRAW_FLAGS) s.draw[r.frame][k] = r[k] === true;
   }
   return m;
@@ -255,22 +279,34 @@ export function drawOf(samples, sa, frame) {
 // sample size, the history cap, and per size group the quota (null for B0),
 // D_k (nDrawn) and A_k (nTaken), for the random sample; `pilot` beside them
 // holds the same four fields for the frame's pilot (sampleN is the pilot's
-// size). A row without kind is the sample's. The weight D_k / A_k is not
-// computed here.
+// size), and `adaOnly` and `adaOnlyPilot` (the recent frame only) the same
+// for the ADA-only sample and the ADA-only pilot (sampleN their sizes, the
+// quotas null) with `stoppingPoint`, the draw rank each stopped at
+// (study.draw_summary k_stop). Each row goes where its kind says (DRAW_KINDS),
+// whatever order the rows come in; a row without kind is the sample's, and a
+// row of another kind is refused. The weight D_k / A_k is not computed here.
 export function drawRunLevel(groupRows, summaryRows) {
   const out = {};
-  const isPilot = (r) => r.kind === 'pilot';
   const level = (r) => ({ quotaScale: String(r.quota_scale), sampleN: Number(r.sample_n), historyCap: Number(r.history_cap), groups: {} });
-  for (const r of summaryRows) if (!isPilot(r)) out[r.frame] = level(r);
-  for (const r of summaryRows) {
-    if (!isPilot(r)) continue;
-    if (!out[r.frame]) throw new Error(`study.draw_summary holds a pilot for the frame ${r.frame} and no sample`);
-    out[r.frame].pilot = level(r);
+  const what = (kind) => (kind === 'random' ? 'sample' : kind === 'pilot' ? 'pilot' : `${kind} kind`);
+  for (const r of summaryRows) if (kindOf(r, 'study.draw_summary') === 'random') out[r.frame] = level(r);
+  // The other kinds after the sample, in the order of DRAW_KINDS, so that the
+  // record's keys come in one order.
+  for (const kind of Object.keys(DRAW_KINDS)) {
+    if (kind === 'random') continue;
+    for (const r of summaryRows) {
+      if (kindOf(r, 'study.draw_summary') !== kind) continue;
+      if (!out[r.frame]) throw new Error(`study.draw_summary holds a ${what(kind)} for the frame ${r.frame} and no sample`);
+      const { groups, ...fields } = level(r);
+      const stop = r.k_stop === null || r.k_stop === undefined ? null : Number(r.k_stop);
+      out[r.frame][DRAW_KINDS[kind].level] = ADA_ONLY_KINDS.includes(kind) ? { ...fields, stoppingPoint: stop, groups } : { ...fields, groups };
+    }
   }
   for (const r of groupRows) {
+    const kind = kindOf(r, 'study.draw_group');
     const top = out[r.frame];
-    const into = top && (isPilot(r) ? top.pilot : top);
-    if (!into) throw new Error(`study.draw_group names the ${isPilot(r) ? 'pilot' : 'sample'} of the frame ${r.frame}, which study.draw_summary does not`);
+    const into = top && (kind === 'random' ? top : top[DRAW_KINDS[kind].level]);
+    if (!into) throw new Error(`study.draw_group names the ${what(kind)} of the frame ${r.frame}, which study.draw_summary does not`);
     into.groups[r.size_group] = { quota: r.quota === null || r.quota === undefined ? null : Number(r.quota), nDrawn: Number(r.n_drawn), nTaken: Number(r.n_taken) };
   }
   return out;
@@ -278,17 +314,22 @@ export function drawRunLevel(groupRows, summaryRows) {
 
 // What a history header records of a wallet's sample membership: null when
 // the study tables were not read or the wallet is in none of the samples.
+// `recentAdaOnly` and `recentAdaOnlyPilot` are written only for a wallet of
+// the ADA-only sample or the ADA-only pilot, on each of its files (a peak file
+// too, when a peak sample or pilot also holds the wallet), so a wallet of
+// neither has the header it had before those kinds were read.
 export function sampleMembership(samples, sa) {
   if (!samples || !samples.has(sa)) return null;
   const s = samples.get(sa);
-  return { recentRandom: !!s.randomRecent, peakRandom: !!s.randomPeak, recentStratum: !!s.stratumRecent, recentPilot: !!s.pilotRecent, peakPilot: !!s.pilotPeak };
+  return { recentRandom: !!s.randomRecent, peakRandom: !!s.randomPeak, recentStratum: !!s.stratumRecent, recentPilot: !!s.pilotRecent, peakPilot: !!s.pilotPeak, ...(s.adaOnly ? { recentAdaOnly: true } : {}), ...(s.adaOnlyPilot ? { recentAdaOnlyPilot: true } : {}) };
 }
 
-// The wallets --from-study names: `random` the random samples' wallets (the
-// confirmation split), `pilot` the pilot's (the exploration split), `all`
-// every wallet of a study.sample row, the purposive strata's among them.
+// The wallets --from-study names: `random` the confirmation split, the random
+// samples' wallets and the ADA-only sample's; `pilot` the exploration split,
+// the pilots' wallets and the ADA-only pilot's; `all` every wallet of a
+// study.sample row, the purposive strata's among them.
 export function fromStudyWallets(samples, mode) {
-  return [...samples].filter(([, s]) => mode === 'all' || (mode === 'pilot' ? s.pilot : s.random)).map(([id]) => id);
+  return [...samples].filter(([, s]) => mode === 'all' || (mode === 'pilot' ? s.pilot || s.adaOnlyPilot : s.random || s.adaOnly)).map(([id]) => id);
 }
 
 // The wallets a history run reads, with the study tables' sample rows (null
@@ -313,22 +354,51 @@ export async function historyWallets(ctx, opts) {
   return { wallets, samples };
 }
 
-// History files for each wallet and window. A wallet the extraction's
-// reconstruction check excluded is refused; a confirmation-split wallet is
-// read only for a run given the transaction of the record that freezes the
-// analysis scripts (--analysis-freeze-tx), and the run records it. With
-// --from-study the wallets are the extraction's random sample (`random`) or
-// every sampled wallet (`all`).
+// The windows a history run reads (--window, the recent window by default).
+// A --from-study run reads each wallet in the frames whose draw holds it, so
+// a window that is not one of the frames (recent, peak) is refused rather than
+// left with no file.
+export function historyFrames(opts) {
+  const frames = list(opts.window).length ? list(opts.window) : ['recent'];
+  const other = frames.filter((f) => f !== 'recent' && f !== 'peak');
+  if (opts.fromStudy && other.length) throw new Error(`--from-study reads each wallet in the frames whose draw holds it, and ${other.join(', ')} is not a frame: give --window recent, --window peak or both`);
+  return frames;
+}
+
+// The history files a run writes, in order: per wallet, the frames it is read
+// in. With --from-study a wallet is read only in the frames whose draw holds
+// it (drawOf): a wallet of one frame's sample or pilot, or of the recent
+// frame's ADA-only sample or pilot, has no draw in the other frame, the
+// analysis refuses a history file without one, and its replays would be run
+// for nothing. A wallet with a draw in none of the frames is left out.
+// Otherwise every wallet is read in every frame.
+export function historyPlan(wallets, samples, frames, fromStudy) {
+  const out = [];
+  for (const sa of wallets) {
+    const fs = fromStudy ? frames.filter((f) => drawOf(samples, sa, f) !== null) : [...frames];
+    if (fs.length > 0) out.push({ wallet: sa, frames: fs });
+  }
+  return out;
+}
+
+// History files for each wallet and window (historyPlan). A wallet the
+// extraction's reconstruction check excluded is refused; a confirmation-split
+// wallet is read only for a run given the transaction of the record that
+// freezes the analysis scripts (--analysis-freeze-tx), and the run records it.
+// With --from-study the wallets are the extraction's random samples and
+// ADA-only sample (`random`), its pilots and ADA-only pilot (`pilot`) or every
+// sampled wallet (`all`), each read only in the frames whose draw holds it.
 // scope.liveFire: the pick of a live-fire run, set by the live-fire command's
 // code (makeContext).
 export async function cmdHistory(opts, scope = {}) {
   if (!opts.runId) throw new Error('--run-id is required');
+  const frames = historyFrames(opts);
   const ctx = await makeContext(opts, scope);
   if (!ctx.CSL) throw new Error('history needs --treatment and --treatment-pins (cardano-serialization-lib comes only through the treatment)');
   try {
     const { wallets, samples } = await historyWallets(ctx, opts);
     const splitOf = (sa) => (samples && samples.has(sa) ? samples.get(sa).split : null);
-    const frames = list(opts.window).length ? list(opts.window) : ['recent'];
+    const plan = historyPlan(wallets, samples, frames, !!opts.fromStudy);
     const dir = historyDir(ctx.network, opts.runId);
     const summary = {
       network: ctx.network,
@@ -340,25 +410,26 @@ export async function cmdHistory(opts, scope = {}) {
       studyTables: samples ? 'read' : 'not readable',
       draw: samples ? samples.drawRunLevel : null,
       analysisFreezeTx: opts.analysisFreezeTx || null,
-      confirmationWallets: wallets.filter((sa) => splitOf(sa) === 'confirmation').length,
+      confirmationWallets: plan.filter((p) => splitOf(p.wallet) === 'confirmation').length,
       runs: []
     };
     const windows = new Map();
     for (const f of frames) windows.set(f, await windowFor(ctx, f));
-    for (const sa of wallets) {
+    for (const { wallet: sa, frames: walletFrames } of plan) {
       let franken = null;
       if (samples && samples.has(sa)) franken = new Set((await q(ctx.client, ctx.blocks, 'study_franken', { sa_id: { type: 'int', value: sa } })).map((r) => r.payment_cred));
-      for (const f of frames) {
+      for (const f of walletFrames) {
         const name = `${sa}.${f.replace(/[^a-z0-9-]/g, '_')}.jsonl`;
         const path = join(dir, name);
         const tmp = `${path}.partial`;
         const out = new JsonLines(tmp);
         const t0 = performance.now();
         try {
-          const r = await walletHistory(ctx, { saId: sa, frame: f, window: windows.get(f), snapshot: { block: ctx.snapshot.id, tx: ctx.snapshot.tx, hash: ctx.snapshot.hash, slot: ctx.snapshot.slot, time: ctx.snapshot.time, epoch: ctx.snapshot.epoch }, split: splitOf(sa), sample: sampleMembership(samples, sa), draw: drawOf(samples, sa, f), franken }, out);
+          const draw = drawOf(samples, sa, f);
+          const r = await walletHistory(ctx, { saId: sa, frame: f, window: windows.get(f), snapshot: { block: ctx.snapshot.id, tx: ctx.snapshot.tx, hash: ctx.snapshot.hash, slot: ctx.snapshot.slot, time: ctx.snapshot.time, epoch: ctx.snapshot.epoch }, split: splitOf(sa), sample: sampleMembership(samples, sa), draw, franken }, out);
           out.close();
           renameSync(tmp, path);
-          summary.runs.push({ wallet: sa, window: f, file: name, seconds: (performance.now() - t0) / 1000, ...r });
+          summary.runs.push({ wallet: sa, window: f, kind: draw ? draw.kind : null, file: name, seconds: (performance.now() - t0) / 1000, ...r });
         } catch (e) {
           out.close();
           rmSync(tmp, { force: true });

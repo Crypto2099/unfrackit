@@ -88,9 +88,9 @@ test('studySamples carries the pilot into the run-level record, and an extractio
   await assert.rejects(studySamples(fakeCtx({ has_draw: false })), (e) => e instanceof Refusal && e.message === DRAW_MISSING && /rerun the extraction at 5fe47bc or later/.test(e.message) && /kind/.test(e.message));
 });
 
-test('the draw queries read both kinds, and has_draw counts the two kind columns', () => {
+test('the draw queries read every kind, and has_draw counts the two kind columns', () => {
   const sql = (n) => blocks.get(n).text;
-  assert.match(sql('study_sample_draw'), /s\.kind IN \('random', 'pilot'\)/);
+  assert.match(sql('study_sample_draw'), /s\.kind IN \('random', 'pilot', 'ada_only', 'ada_only_pilot'\)/);
   assert.match(sql('study_sample_draw'), /s\.kind,/);
   assert.match(sql('study_draw_groups'), /g\.kind/);
   assert.match(sql('study_draw_summary'), /d\.kind/);

@@ -35,6 +35,7 @@ export const CENSUS_PERCENTILES = Object.freeze([1, 5, 10, 25, 50, 75, 90, 95, 9
 export const ADA_BINS = Object.freeze([0, 1, 2, 5, 10, 20, 50, 100, 1000]);
 
 const wallet = (t, v) => ({ id: t.wallet, group: t.group, weight: t.weight.w, v });
+const withSuffix = (name, suffix) => (suffix ? `${name}/${suffix}` : name);
 const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
 
 // Bootstrap the cells that reach minWallets wallets and give the rest back
@@ -114,8 +115,11 @@ export function walletSlope(arm, metric) {
 // Per arm: the drift population, the weighted shares made materially worse (E1
 // at 0.8, E2, E3 alone and together, E1 at 0.5 and 0.9, the share in any run)
 // with Wilson intervals, and the weighted median slope of each metric with its
-// 95% bootstrap interval.
-export async function runDrift(tables, { workers = 1, resamples, window = 'recent', minWallets = MIN_CELL_WALLETS } = {}) {
+// 95% bootstrap interval. For the ADA-only sample (ada-only.mjs) `shareKeys`
+// names the shares computed, `anyRun` false leaves out the share in any run,
+// `slopeMetrics` names the slopes, and `suffix` is appended to every cell name.
+const DRIFT_SHARE_KEYS = Object.freeze(['worse', 'e1', 'e2', 'e3', 'e1At50', 'e1At90']);
+export async function runDrift(tables, { workers = 1, resamples, window = 'recent', minWallets = MIN_CELL_WALLETS, shareKeys = DRIFT_SHARE_KEYS, anyRun = true, slopeMetrics = SLOPE_METRICS, suffix = '' } = {}) {
   const ids = armsOf(tables);
   const arms = [];
   const entries = [];
@@ -129,17 +133,17 @@ export async function runDrift(tables, { workers = 1, resamples, window = 'recen
     }
     const weights = pop.map((p) => p.t.weight.w);
     const shares = {};
-    for (const k of ['worse', 'e1', 'e2', 'e3', 'e1At50', 'e1At90']) shares[k] = shareCell(pop.map((p) => p.f[k]), weights, minWallets);
-    if (meta.random) shares.worseAnyRun = shareCell(pop.map((p) => p.f.worseAnyRun), weights, minWallets);
+    for (const k of shareKeys) shares[k] = shareCell(pop.map((p) => p.f[k]), weights, minWallets);
+    if (meta.random && anyRun) shares.worseAnyRun = shareCell(pop.map((p) => p.f.worseAnyRun), weights, minWallets);
     const slopes = {};
-    for (const metric of SLOPE_METRICS) {
+    for (const metric of slopeMetrics) {
       const wallets = [];
       for (const t of tables) {
         const arm = t.arms.get(id);
         const s = arm ? walletSlope(arm, metric) : null;
         if (s !== null) wallets.push(wallet(t, [s]));
       }
-      entries.push({ name: `h7/${window}/slope/${metric}/${id}`, statistic: 'median', wallets, into: slopes, metric });
+      entries.push({ name: withSuffix(`h7/${window}/slope/${metric}/${id}`, suffix), statistic: 'median', wallets, into: slopes, metric });
     }
     arms.push({ ...meta, wallets: pop.length, shares, slopes });
   }
@@ -215,6 +219,15 @@ const lovelaceBin = (b) => ({ fromLovelace: b.lo.toString(), toLovelace: b.hi ==
 const plainBin = (b) => ({ from: b.lo, to: b.hi, n: b.n });
 const ratioBig = (a, b) => (b > 0n ? Number((a * 1000000000n) / b) / 1e9 : null);
 
+// One census quantity as a distribution: its quantiles and its bins, merged
+// until every bin holds the minimum (ADA bins for lovelace, powers of two
+// otherwise).
+function censusDistribution(values, lovelace, minWallets) {
+  const qs = quantiles(values.map(Number), CENSUS_PERCENTILES.map((p) => p / 100));
+  const bins = lovelace ? mergeBins(adaBins(values), minWallets).map(lovelaceBin) : mergeBins(powerOfTwoBins(values), minWallets).map(plainBin);
+  return { quantiles: Object.fromEntries(CENSUS_PERCENTILES.map((p, i) => [`p${p}`, qs[i]])), bins };
+}
+
 // One population's census summary. rows: readCensus rows.
 export function censusSummary(rows, { minWallets = MIN_CELL_WALLETS } = {}) {
   const n = rows.length;
@@ -226,11 +239,7 @@ export function censusSummary(rows, { minWallets = MIN_CELL_WALLETS } = {}) {
     excessAda: { values: rows.map((r) => r.excessAda), lovelace: true }
   };
   const quantities = {};
-  for (const [name, { values, lovelace }] of Object.entries(quantityOf)) {
-    const qs = quantiles(values.map(Number), CENSUS_PERCENTILES.map((p) => p / 100));
-    const bins = lovelace ? mergeBins(adaBins(values), minWallets).map(lovelaceBin) : mergeBins(powerOfTwoBins(values), minWallets).map(plainBin);
-    quantities[name] = { quantiles: Object.fromEntries(CENSUS_PERCENTILES.map((p, i) => [`p${p}`, qs[i]])), bins };
-  }
+  for (const [name, { values, lovelace }] of Object.entries(quantityOf)) quantities[name] = censusDistribution(values, lovelace, minWallets);
   const share = (k) => {
     const c = rows.filter((r) => r[k]).length;
     return { n: c, share: c / n };
@@ -257,14 +266,38 @@ export function censusSummary(rows, { minWallets = MIN_CELL_WALLETS } = {}) {
   };
 }
 
-// The census of both populations, labeled: the token-holding eligible wallets
-// (tokenUtxos > 0) and all eligible wallets (ADA-only ones included).
+// The census of the ADA-only wallets: the UTxO count as a distribution, the
+// one quantity pre-registration sections 3 (H-8) and 7.3 give this group,
+// with the token-holding group's quantiles, bins and minimum.
+export function censusAdaOnlySummary(rows, { minWallets = MIN_CELL_WALLETS } = {}) {
+  const n = rows.length;
+  if (n < minWallets || n === 0) return { n, suppressed: true };
+  return { n, suppressed: false, quantities: { utxos: censusDistribution(rows.map((r) => r.utxos), false, minWallets) } };
+}
+
+// The census of the recent frame's eligible wallets as two groups, labeled
+// and never pooled (pre-registration sections 3 and 7.3): the token-holding
+// wallets (a token UTxO at the snapshot, tokenUtxos > 0) with every quantity,
+// and the ADA-only wallets (none) with their UTxO count. `active` holds the
+// secondary: each group again over its active wallets (at least 5 spend
+// events in the recent window, the census row's `active`), or null when the
+// rows do not all say whether the wallet is active (a census of wallets not
+// read from the study tables).
 export function runCensus(rows, { minWallets = MIN_CELL_WALLETS } = {}) {
+  const tok = rows.filter((r) => r.tokenUtxos > 0);
+  const ada = rows.filter((r) => !(r.tokenUtxos > 0));
+  const known = rows.length > 0 && rows.every((r) => typeof r.active === 'boolean');
   return {
     populations: {
-      tokenHolding: { label: 'eligible wallets holding a token UTxO', ...censusSummary(rows.filter((r) => r.tokenUtxos > 0), { minWallets }) },
-      allEligible: { label: 'every eligible wallet, ADA-only ones included', ...censusSummary(rows, { minWallets }) }
-    }
+      tokenHolding: { label: 'eligible wallets holding a token UTxO', ...censusSummary(tok, { minWallets }) },
+      adaOnly: { label: 'eligible wallets holding no token UTxO', ...censusAdaOnlySummary(ada, { minWallets }) }
+    },
+    active: known
+      ? {
+          tokenHolding: { label: 'active eligible wallets holding a token UTxO', ...censusSummary(tok.filter((r) => r.active), { minWallets }) },
+          adaOnly: { label: 'active eligible wallets holding no token UTxO', ...censusAdaOnlySummary(ada.filter((r) => r.active), { minWallets }) }
+        }
+      : null
   };
 }
 
@@ -381,15 +414,16 @@ export function changeSelectionValues(table, library) {
 // Per library and outcome: the change effect |m(L/layout) - m(L/own)|, the
 // selection effect |m(rule) - m(L/layout)| and the change effect minus the
 // selection effect, m the weighted mean over the qualifying wallets, each with
-// its 95% bootstrap interval, the three on the same resample.
-export async function runChangeSelection(tables, { workers = 1, resamples, window = 'recent', minWallets = MIN_CELL_WALLETS, libraries = libraryMethods().filter((m) => tables.some((t) => t.arms.has(`${m}/own`) && t.arms.has(`${m}/layout`))) } = {}) {
+// its 95% bootstrap interval, the three on the same resample. `suffix` is
+// appended to every cell name (the ADA-only sample's, ada-only.mjs).
+export async function runChangeSelection(tables, { workers = 1, resamples, window = 'recent', minWallets = MIN_CELL_WALLETS, libraries = libraryMethods().filter((m) => tables.some((t) => t.arms.has(`${m}/own`) && t.arms.has(`${m}/layout`))), suffix = '' } = {}) {
   const entries = [];
   const rows = [];
   for (const library of libraries) {
     const vals = tables.map((t) => [t, changeSelectionValues(t, library)]).filter(([, v]) => v);
     for (const outcome of ['failures', 'fees']) {
       const wallets = vals.map(([t, v]) => wallet(t, [v[outcome].layout - v[outcome].own, v[outcome].rule - v[outcome].layout]));
-      const name = `h11/${window}/${outcome}/${library}`;
+      const name = withSuffix(`h11/${window}/${outcome}/${library}`, suffix);
       const row = { library, outcome, wallets: wallets.length, means: null, change: null, selection: null, difference: null };
       if (wallets.length > 0) {
         const w = vals.map(([t]) => t.weight.w);

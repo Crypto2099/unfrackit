@@ -49,3 +49,12 @@ test('a wallet with no UTxO has a zero row, and an ADA-only wallet locks nothing
   const a = censusRow(3, [{ coin: 4_000_000n, assets: [] }, { coin: 6_000_000n, assets: [] }], 1000, minAda);
   assert.deepEqual([a.coin, a.lockedAda, a.excessAda, a.tokenUtxos], [10_000_000n, 0n, 0n, 0]);
 });
+
+test('the row says whether the wallet is active only when it is told', () => {
+  const us = [{ coin: 5_000_000n, assets: [] }, { coin: 3_000_000n, assets: [tok('01')] }];
+  const plain = censusRow(7, us, null, minAda);
+  // Without it the row has the fields 0e9fd65 wrote, and no others.
+  assert.deepEqual(Object.keys(plain), ['wallet', 'utxos', 'tokenUtxos', 'largestValueBytes', 'nearCap50', 'nearCap80', 'nearCap90', 'lockedAda', 'excessAda', 'coin']);
+  assert.deepEqual(censusRow(7, us, null, minAda, true), { ...plain, active: true });
+  assert.deepEqual(censusRow(7, us, null, minAda, false), { ...plain, active: false });
+});

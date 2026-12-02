@@ -48,7 +48,7 @@ function wallets(split, base, n) {
   return Array.from({ length: n }, (_, i) => ({ id: base + i, split, group: groups[i % groups.length], capped: i === 1, flags: { fragmented: i % 2 === 0, franken_any: i === 2, franken_no_cospend: i === 3, prior_treated: i % 5 === 0 }, intents: Array.from({ length: 8 }, () => ({})), jobs: fullJobs(make(i), { reps: 2 }) }));
 }
 
-const census = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ wallet: 9000 + i, utxos: i, tokenUtxos: i % 3, largestValueBytes: 100 * i, nearCap50: false, nearCap80: i === 12, nearCap90: false, lockedAda: String(i * 1000000), excessAda: String(i * 10), coin: String(i * 5000000) }));
+const census = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ wallet: 9000 + i, utxos: i, tokenUtxos: i % 3, largestValueBytes: 100 * i, nearCap50: false, nearCap80: i === 12, nearCap90: false, lockedAda: String(i * 1000000), excessAda: String(i * 10), coin: String(i * 5000000), active: i <= 10 }));
 const MACHINES = [{ label: 'rig-a', invocations: [{ start: '2026-11-01T00:00:00Z', end: '2026-11-01T01:00:00Z', workers: 4, cpuModel: 'Test CPU', logicalCores: 8, totalMemoryBytes: 1000, completed: [0, 1, 2] }], log: [{ event: 'watchdog stop' }] }];
 
 // A corpus study of both windows holding pilot and sampled wallets.
@@ -233,7 +233,7 @@ test('the confirmation run reads the sampled wallets only and computes no sizing
   assert.deepEqual(res.flow.recent.draw.groups.B1, { quota: 50, nDrawn: 40, nTaken: 20 });
 });
 
-test('the peak window is computed with its own cell names, and the census keeps every eligible wallet', async () => {
+test('the peak window is computed with its own cell names, and the census keeps every eligible wallet in its two groups and their active wallets', async () => {
   const { root } = study();
   const o = opts(root);
   await cmdAnalyze(o);
@@ -244,10 +244,18 @@ test('the peak window is computed with its own cell names, and the census keeps 
   assert.equal(res.peak.h7.arms[0].shares.worse.n > 0, true);
   assert.equal(res.peak.h7.window, 'peak');
   assert.equal(res.recent.h7.window, 'recent');
-  // The census is of the 12 census rows whatever the split.
-  assert.equal(res.census.populations.allEligible.n, 12);
-  assert.equal(res.census.populations.allEligible.nearCap.nearCap80.n, 1);
-  assert.equal(res.census.populations.allEligible.nearCap.nearCap80.share, 1 / 12);
+  // The census is of the 12 census rows whatever the split: 8 holding a token
+  // UTxO and 4 (i = 3, 6, 9, 12) holding none, never pooled; each group is
+  // under ten wallets and carries its count alone.
+  assert.deepEqual(Object.keys(res.census.populations).sort(), ['adaOnly', 'tokenHolding']);
+  assert.deepEqual(res.census.populations.tokenHolding, { label: 'eligible wallets holding a token UTxO', n: 8, suppressed: true });
+  assert.deepEqual(res.census.populations.adaOnly, { label: 'eligible wallets holding no token UTxO', n: 4, suppressed: true });
+  // Each group again over its active wallets (i <= 10): 7 holding a token
+  // UTxO and 3 (i = 3, 6, 9) holding none.
+  assert.deepEqual(res.census.active, {
+    tokenHolding: { label: 'active eligible wallets holding a token UTxO', n: 7, suppressed: true },
+    adaOnly: { label: 'active eligible wallets holding no token UTxO', n: 3, suppressed: true }
+  });
 });
 
 test('four sensitivity re-runs, each labeled by its filter and run on the flag the draw holds', async () => {
