@@ -200,6 +200,7 @@
               <v-icon color="red">mdi-heart</v-icon>
               by the team at <a href="https://dripdropz.io" target="_blank">DripDropz</a>
             </p>
+            <p>&copy; 2023-2026 Adam K. Dean</p>
           </v-col>
           <v-col class="text-start text-md-end">
             <p>
