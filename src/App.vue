@@ -200,6 +200,7 @@
               <v-icon color="red">mdi-heart</v-icon>
               by the team at <a href="https://dripdropz.io" target="_blank">DripDropz</a>
             </p>
+            <p>&copy; 2023-2026 Adam K. Dean</p>
           </v-col>
           <v-col class="text-start text-md-end">
             <p>
@@ -1809,5 +1810,134 @@ export default {
 <style>
 .swal2-container {
   font-family: roboto-regular, sans-serif;
+}
+
+/* Text on the brand blue is ink (5.69:1); white is 2.66:1. */
+.v-application .primary,
+.v-application .primary .v-btn,
+.v-application .primary .v-icon,
+.v-application .v-btn.primary,
+.v-application .v-btn.primary .v-icon,
+.v-application .v-chip.primary,
+.v-application .v-alert.primary {
+  color: #262626 !important;
+  caret-color: #262626 !important;
+}
+
+/* Links use the link color from the design plan (5.50:1 on white). */
+.v-application a {
+  color: #0a6fa3 !important;
+}
+
+/* The chosen tip amount: ink on the pale highlight, not blue text. */
+.v-application .v-btn-toggle .v-btn--active,
+.v-application .v-btn-toggle .v-btn--active .v-btn__content {
+  color: #262626 !important;
+}
+
+/* Testnet chip: white on the stock red is 3.68:1, so use a darker red (6.57:1). */
+.v-application .v-chip.red {
+  background-color: #b71c1c !important;
+  border-color: #b71c1c !important;
+}
+
+/* Not-found alert: outlined red text is 3.68:1, so the text is ink and the border stays red. */
+.v-application .v-alert--outlined.red--text {
+  color: #262626 !important;
+}
+.v-application .v-alert--outlined.red--text .v-alert__border {
+  color: #f44336;
+}
+
+/* Dialog close button: muted ink on white (6.28:1); hover and focus go to ink. */
+.swal2-popup .swal2-close {
+  color: #5b6166;
+}
+.swal2-popup .swal2-close:hover,
+.swal2-popup .swal2-close:focus {
+  color: #262626;
+}
+
+/* Never let content set the page width. */
+.v-btn,
+.v-btn__content,
+.v-alert__content,
+.v-card__title,
+.v-card__text {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 959px) {
+  .v-btn:not(.v-btn--icon):not(.v-btn--fab) {
+    height: auto !important;
+    min-height: 44px !important;
+    min-width: 44px !important;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .v-btn .v-btn__content {
+    white-space: normal;
+    text-align: center;
+  }
+  .v-btn.wallet-btn .v-btn__content,
+  .v-btn.text-start .v-btn__content {
+    text-align: start;
+  }
+  .v-card__title .v-btn {
+    margin-top: 4px;
+  }
+  .v-card__actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .v-card__actions > .v-btn {
+    flex: 1 1 auto;
+    margin: 0 !important;
+  }
+  .v-btn-toggle {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .v-chip.v-chip--link {
+    min-height: 44px;
+  }
+  /* switches: the input and the label are the hit area */
+  .v-input--switch .v-input__slot {
+    min-height: 44px;
+  }
+  .v-input--switch .v-label {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 auto;
+  }
+  .v-input--switch .v-input--selection-controls__input input[role=switch] {
+    width: 44px !important;
+    height: 44px !important;
+    max-height: none !important;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+  /* slider: the whole track area takes the touch */
+  .v-slider,
+  .v-input__slider .v-input__slot {
+    min-height: 44px;
+  }
+  .swal2-popup .swal2-styled,
+  .swal2-popup .swal2-close {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* links that are tap targets */
+  .v-footer a,
+  .v-dialog li a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 </style>
