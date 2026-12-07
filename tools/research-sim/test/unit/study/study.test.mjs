@@ -156,6 +156,28 @@ test('the corpus plan\'s random pass reads the sampled wallets with the analysis
   assert.equal(by.get('replay-peak').analysisFreezeTx, FREEZE);
 });
 
+test('a random pass whose history is all of the confirmation split ends its fidelity stage without the check and goes on to the replays; any other pass still runs it', async () => {
+  const calls = [];
+  const splits = Array(WALLETS).fill('confirmation');
+  const r = await run({ _: [], plan: 'corpus', runId: 'corpus-conf', treatment: join(root, 'treatment'), expectNetwork: 'preprod', extractionRun: walletsFile, fromStudy: 'random', analysisFreezeTx: FREEZE }, { calls, splits });
+  assert.deepEqual(calls.map(([s]) => s), PLANS.corpus.filter((s) => s !== 'fidelity'));
+  assert.equal(r.failed, false);
+  assert.deepEqual(r.unfinished, []);
+  const f = JSON.parse(readFileSync(join(runDir('preprod', 'corpus-conf/fidelity'), 'fidelity.json'), 'utf8'));
+  assert.equal(f.files, 0);
+  assert.deepEqual(f.windows, {});
+  assert.match(f.reason, /section 6\.7/);
+  const end = logOf('preprod', 'corpus-conf').find((e) => e.event === 'stage-end' && e.stage === 'fidelity');
+  assert.equal(end.failed, false);
+  assert.equal(end.print.files, 0);
+  assert.equal(end.outputs.files, 1);
+  // The preprod plan with the same history: the fidelity command is called
+  // with no file (the real one refuses that), not passed over.
+  const other = [];
+  await run(preprod('preprod-conf', { analysisFreezeTx: FREEZE }), { calls: other, splits });
+  assert.deepEqual(new Map(other).get('fidelity').history, []);
+});
+
 function runChild(opts, stub) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CHILD, JSON.stringify([opts, stub])], { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
