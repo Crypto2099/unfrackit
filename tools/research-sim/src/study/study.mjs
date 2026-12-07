@@ -37,7 +37,10 @@
 // The database stages come first, so the database is needed only at the
 // start. The fidelity check reads the recent and peak history files of the
 // exploration split (and those that carry no split, as on a test network);
-// the replays read their window's files.
+// the replays read their window's files. The pre-registration checks
+// fidelity on the pilot (section 6.7): a --from-study random pass whose
+// history holds no such file ends its fidelity stage with a record of that
+// (fidelity.json, files 0) instead of running the check.
 // Collateral: every replay job runs under one rule. With the collateral
 // stage, the rule is section 7.2's pick from that stage's report
 // (collateral.json: the share of the recent window's script-executing
@@ -508,7 +511,7 @@ export async function runStudy(opts, { commands, manifest = formatHashList, say 
       const s0 = performance.now();
       let r;
       try {
-        r = await fn(stageOpts);
+        r = stage === 'fidelity' && o.fromStudy === 'random' && stageOpts.history.length === 0 ? fidelityNotRun(header.network, stageOpts.runId) : await fn(stageOpts);
       } catch (e) {
         const seconds = (performance.now() - s0) / 1000;
         log.note({ event: 'stage-error', stage, seconds, error: scrubText(e && e.message ? e.message : String(e)) });
@@ -540,6 +543,16 @@ export async function runStudy(opts, { commands, manifest = formatHashList, say 
   } finally {
     unlock();
   }
+}
+
+// The fidelity stage of a --from-study random pass with no exploration-split
+// or unsplit history file: nothing to rebuild, since the fidelity check is on
+// the pilot (pre-registration section 6.7). Writes fidelity.json saying so.
+export function fidelityNotRun(network, runId) {
+  const dir = ensureDir(runDir(network, runId));
+  const reason = 'a --from-study random pass holds no exploration-split or unsplit history file; the fidelity check is on the pilot (pre-registration section 6.7)';
+  writeJson(join(dir, 'fidelity.json'), { network, runId, files: 0, windows: {}, reason });
+  return { print: { runId, dir, files: 0, windows: {}, reason } };
 }
 
 // The command line's study: the real commands, imported when it runs.
