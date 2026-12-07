@@ -108,6 +108,11 @@ test('the change address rule: the latest output at a key payment credential and
   const fr = makeState({ network: 'synthetic', stakeCred: STAKE, changeAddress: addressTextOf(A0), utxos: [...s.utxos.values()], franken: [keyHash(1)] });
   const flagged = [...fr.utxos.values()].map((u) => (u.cred === keyHash(1) ? { ...u, held: 'franken' } : u));
   assert.equal(latestKeyBaseAddress(flagged, created), addressTextOf(A0));
+  // A UTxO at a flagged credential is held for the first reason that applies,
+  // a datum before franken, so the flag is passed by credential as well.
+  const datumHeld = [...fr.utxos.values()].map((u) => (u.cred === keyHash(1) ? { ...u, held: 'datum' } : u));
+  assert.equal(latestKeyBaseAddress(datumHeld, created, new Set([keyHash(1)])), addressTextOf(A0));
+  assert.equal(latestKeyBaseAddress(datumHeld, created), addressTextOf(A1));
 });
 
 test('battery intents carry requested outputs only', () => {
@@ -122,9 +127,9 @@ const PARAMS = paramsFromRow('preprod', { epoch_no: 300, protocol_major: 10, min
 
 const LKB_A1 = { address: addressTextOf(A1), txId: 1, index: 10 };
 
-function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId = false, latestKeyBase = LKB_A1, franken = [], withdrawal = '3000000', format = HISTORY_FORMAT } = {}) {
-  const r = (txid, i, address, coin, assets = [], origin = 'initial', held = null, txId = 1) => {
-    const u = utxoFromCbor(rec(txid, i, address, coin, assets), { origin });
+function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId = false, latestKeyBase = LKB_A1, franken = [], withdrawal = '3000000', format = HISTORY_FORMAT, startHeld = null } = {}) {
+  const r = (txid, i, address, coin, assets = [], origin = 'initial', held = null, txId = 1, extra = {}) => {
+    const u = utxoFromCbor(rec(txid, i, address, coin, assets, extra), { origin });
     const h = held !== null ? held : franken.includes(u.cred) ? 'franken' : null;
     return noTxId ? { ...utxoJson(u), held: h } : { ...utxoJson(u), held: h, txId };
   };
@@ -139,7 +144,7 @@ function historyText({ split = 'exploration', withEnd = true, count = 1, noTxId 
   };
   const lines = [
     { kind: 'header', format, network: 'preprod', wallet: 42, frame: 'recent', split, window: null, snapshot: { block: 1, tx: 1 }, params: PARAMS, franken, arrival: [{ policy: POL, name: '4e4654', tx: T1, txId: 17, flagged: false }], ...(latestKeyBase === 'omit' ? {} : { latestKeyBase }), settings: {}, source: { bytes: 'tx_cbor' } },
-    { kind: 'state', at: { tx: 1 }, utxos: [r(T1, 2, A0, 3000000n, [], 'initial', null, 0), r(T1, 10, A1, 2000000n, [{ policy: POL, name: '4e4654', qty: 1n }], 'initial', null, 1)] },
+    { kind: 'state', at: { tx: 1 }, utxos: [r(T1, 2, A0, 3000000n, [], 'initial', null, 0), r(T1, 10, A1, 2000000n, [{ policy: POL, name: '4e4654', qty: 1n }], 'initial', startHeld, 1, startHeld === 'datum' ? { datum: { kind: 'inline', cbor: '182a' } } : {})] },
     { kind: 'deposit', tx: T2, txId: 3, time: {}, utxos: [r(T2, 0, A0, 4000000n, [], 'deposit', null, 3)] },
     { kind: 'mark', n: 1, blockTime: 900 },
     { kind: 'intent', txId: 4, intent },
@@ -184,6 +189,14 @@ test('a history file reads into parameters, the start state, events and intents'
   // it.
   const fr = readHistory(historyText({ franken: [keyHash(1)], latestKeyBase: { address: addressTextOf(A0), txId: 0, index: 2 } }));
   assert.deepEqual(fr.events.map((e) => e.changeAddress), [addressTextOf(A0), addressTextOf(A0), addressTextOf(A0), addressTextOf(A0)]);
+  // The same holds for a start-state UTxO at a flagged credential that is
+  // held for another reason first (a datum), as the extraction's header
+  // passes it over by its credential.
+  const datum = readHistory(historyText({ franken: [keyHash(1)], startHeld: 'datum', latestKeyBase: { address: addressTextOf(A0), txId: 0, index: 2 } }));
+  assert.equal(datum.start.find((u) => u.ref === `${T1}#10`).held, 'datum');
+  assert.equal(datum.changeAddress, addressTextOf(A0));
+  assert.equal(startChangeAddress(datum.start, datum.created, datum.franken), addressTextOf(A0));
+  assert.equal(startChangeAddress(datum.start, datum.created), addressTextOf(A1));
   // The header ranges over every output before the window: one received and
   // spent before it can be later than any UTxO of the start state, and none
   // can be earlier.

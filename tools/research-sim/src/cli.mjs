@@ -12,6 +12,7 @@ import { cmdReplay, cmdPlanShards } from './replay/commands.mjs';
 import { cmdMergeStage } from './out/merge.mjs';
 import { cmdFidelity } from './fidelity/fidelity.mjs';
 import { cmdStudy } from './study/study.mjs';
+import { cmdCarryStages, carryArgs } from './study/carry.mjs';
 import { cmdLiveFire } from './study/live-fire.mjs';
 import { cmdAnalyze } from './analysis/command.mjs';
 
@@ -26,6 +27,7 @@ const COMMANDS = {
   'merge-stage': async (o) => report(await cmdMergeStage(o)),
   fidelity: async (o) => report(await cmdFidelity(o)),
   study: async (o) => report(await cmdStudy(o)),
+  'carry-stages': async (o) => report(await cmdCarryStages(o)),
   analyze: async (o) => report(await cmdAnalyze(o)),
   'live-fire': async (o, argv) => report(await cmdLiveFire(o, { argv })),
   help: async () => process.stdout.write(HELP)
@@ -43,6 +45,7 @@ const HELP = `research-sim <command> [options]
   merge-stage      the shards of one replay stage, written on several machines, joined into one stage
   fidelity         observed spends that run no script rebuilt by the ledger kit, their minimum fees against the observed ones
   study            the study's run: a plan's stages in order under one run id, resumable
+  carry-stages     a new study run taking over another run's ended stages before the replays, where their code is unchanged
   analyze          a study's replay stages analyzed on one split: the verdicts, the items beside them, H-7 to H-11, the sizing and the timings
   live-fire        before the final freeze, the simulator's steps on an extraction live-fire run's picked wallets, logged in the check log
 
@@ -63,7 +66,11 @@ if (!fn) {
   process.exit(2);
 }
 try {
-  await fn(parseArgs(rest, cmd || 'help'), rest);
+  // carry-stages reads --from and passes the rest to the study's parser
+  // (study/carry.mjs), so it has no entry in options.mjs, which the database
+  // stages import.
+  const opts = cmd === 'carry-stages' ? carryArgs(rest) : parseArgs(rest, cmd || 'help');
+  await fn(opts, rest);
 } catch (e) {
   process.stderr.write(`${e.message}\n`);
   process.exit(1);

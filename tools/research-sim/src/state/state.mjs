@@ -275,13 +275,18 @@ const later = (o, best) => !best || o.txId > best.txId || (o.txId === best.txId 
 // The rule over a set of UTxOs alone (a start state): { address, txId, index }
 // or null. `created` maps a ref to the creating transaction's id in chain
 // order (db-sync's tx.id); a UTxO without one makes the rule inapplicable,
-// which stops the run rather than guessing.
-export function latestKeyBase(utxos, created) {
+// which stops the run rather than guessing. `franken`, the franken-flagged
+// payment credentials, passes over every UTxO at one of them, as the rule
+// does over the events' outputs: a UTxO is held for the first reason that
+// applies, and a datum or a reference script comes before franken
+// (history/wallet.mjs heldReason), so its held reason alone can hide the
+// flag.
+export function latestKeyBase(utxos, created, franken = null) {
   let best = null;
   for (const u of utxos) {
     if (u.held === 'franken') continue;
     const a = parseAddress(addressBytes(u.address));
-    if (!nameable(a, null)) continue;
+    if (!nameable(a, franken)) continue;
     const txId = created.get(u.ref);
     if (txId === undefined) throw new Error(`change address: no creating transaction id for ${u.ref}`);
     const o = { address: u.address, txId, index: indexOf(u.ref) };
@@ -290,8 +295,8 @@ export function latestKeyBase(utxos, created) {
   return best;
 }
 
-export function latestKeyBaseAddress(utxos, created) {
-  const best = latestKeyBase(utxos, created);
+export function latestKeyBaseAddress(utxos, created, franken = null) {
+  const best = latestKeyBase(utxos, created, franken);
   if (!best) throw new Error('change address: the wallet has no output at a key payment credential and a base address');
   return best.address;
 }
