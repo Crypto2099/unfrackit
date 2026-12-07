@@ -93,7 +93,7 @@ export function readHistory(text, { analysisFreezeTx = null } = {}) {
   for (const k of Object.keys(counts)) {
     if (end.counts && end.counts[k] !== undefined && end.counts[k] !== counts[k]) throw new Error(`history file: ${counts[k]} ${k} events, the end record says ${end.counts[k]}`);
   }
-  const before = latestKeyBaseOf(header, start, created);
+  const before = latestKeyBaseOf(header, start, created, franken);
   const change = annotateChangeAddresses(before, events, franken);
   const stakeCred = change.end === null ? null : parseAddress(addressBytes(change.end)).stake;
   return { header, params, franken, start, events, end, created, changeAddress: change.start, changeAddressEnd: change.end, stakeCred, analysisFreezeTx };
@@ -102,12 +102,14 @@ export function readHistory(text, { analysisFreezeTx = null } = {}) {
 // The header's latest output before the window at a key payment credential
 // and a base address, checked against the start state: the header ranges
 // over every output received before the window, the start state's UTxOs among
-// them, so the start state's own latest such UTxO is never later.
-function latestKeyBaseOf(header, start, created) {
+// them, so the start state's own latest such UTxO is never later. Both pass
+// over the franken-flagged payment credentials, whatever reason a UTxO is
+// held for.
+function latestKeyBaseOf(header, start, created, franken) {
   if (!('latestKeyBase' in header)) throw new Error('history file: the header carries no latestKeyBase');
   const k = header.latestKeyBase;
   if (k !== null && (typeof k.address !== 'string' || !Number.isSafeInteger(k.txId) || !Number.isSafeInteger(k.index))) throw new Error('history file: latestKeyBase is not { address, txId, index }');
-  const own = latestKeyBase(start, created);
+  const own = latestKeyBase(start, created, franken);
   if (own && (!k || own.txId > k.txId || (own.txId === k.txId && (own.index > k.index || (own.index === k.index && own.address !== k.address))))) throw new Error('history file: the start state holds a later output at a key payment credential and a base address than the header\'s latestKeyBase');
   return k;
 }
@@ -115,7 +117,7 @@ function latestKeyBaseOf(header, start, created) {
 // The change address of the start state's UTxOs alone (the rule before it
 // counted every output received), or null when none sits at a key payment
 // credential and a base address. Kept for comparison.
-export function startChangeAddress(start, created) {
-  const b = latestKeyBase(start, created);
+export function startChangeAddress(start, created, franken = null) {
+  const b = latestKeyBase(start, created, franken);
   return b ? b.address : null;
 }
