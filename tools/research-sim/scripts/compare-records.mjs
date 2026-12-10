@@ -24,6 +24,11 @@
 // written under and is compared only under the same ones):
 //   --wallets <a,b,...>     only the records of these wallets
 //   --max-repetition <n>    drop the records of a repetition above n
+//   --methods <a,b,...>     only the records of these methods (a stage of
+//                           one method's jobs, such as a rule-sweep stage,
+//                           against the same method's records in a study's
+//                           stage). When it names no unseeded method, no
+//                           unseeded record is kept, and none is required
 //
 // Prints one JSON line. Exit 0: equal (or the digest written, or the
 // self-test passed); 1: DIFFERENT (or the self-test failed); 2: unusable
@@ -80,6 +85,7 @@ export const keyOf = (r) => JSON.stringify([r.kind, r.wallet, r.window, r.arm, r
 
 function keeps(r, filters) {
   if (filters.wallets && !filters.wallets.includes(String(r.wallet))) return false;
+  if (filters.methods && !filters.methods.includes(String(r.method))) return false;
   if (filters.maxRepetition !== null && typeof r.repetition === 'number' && r.repetition > filters.maxRepetition) return false;
   return true;
 }
@@ -129,9 +135,12 @@ function summary(st) {
   };
 }
 
-function requireUsable(name, s) {
+// Whether the filters can keep an unseeded method's record.
+const keepsUnseeded = (filters) => !filters.methods || filters.methods.some((m) => UNSEEDED.has(m));
+
+function requireUsable(name, s, filters) {
   if (s.linesKept === 0) throw new Unusable(`${name} has no records${s.linesRead ? ' after the filters' : ''}`);
-  if (s.unseeded.keys === 0) throw new Unusable(`${name} has no record of an unseeded method (${[...UNSEEDED].join(', ')}), so the check of those would compare nothing`);
+  if (s.unseeded.keys === 0 && keepsUnseeded(filters)) throw new Unusable(`${name} has no record of an unseeded method (${[...UNSEEDED].join(', ')}), so the check of those would compare nothing`);
 }
 
 function differingFields(la, lb) {
@@ -141,7 +150,9 @@ function differingFields(la, lb) {
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).sort();
 }
 
-const filtersOut = (f) => ({ wallets: f.wallets, maxRepetition: f.maxRepetition });
+// The filters as a digest records them: --methods only when given, so a
+// digest written without it reads as before.
+const filtersOut = (f) => ({ wallets: f.wallets, maxRepetition: f.maxRepetition, ...(f.methods ? { methods: f.methods } : {}) });
 
 // Two streams compared. Returns the result line (an object).
 export async function compareStreams(argA, argB, filters) {
@@ -168,8 +179,8 @@ export async function compareStreams(argA, argB, filters) {
   }
   const sa = summary(A.st);
   const sb = summary(B.st);
-  requireUsable('the reference', sa);
-  requireUsable('the candidate', sb);
+  requireUsable('the reference', sa, filters);
+  requireUsable('the candidate', sb, filters);
   const seededEqual = differing === 0 && sa.seeded.sha256 === sb.seeded.sha256;
   const unseededEqual = sa.unseeded.keyCountsSha256 === sb.unseeded.keyCountsSha256;
   return {
@@ -206,7 +217,7 @@ export async function compareToDigest(arg, digestFile, filters) {
   if (d.format !== DIGEST_FORMAT) throw new Unusable(`${digestFile} is not a ${DIGEST_FORMAT} file`);
   if (JSON.stringify(d.filters) !== JSON.stringify(filtersOut(filters))) throw new Unusable(`${digestFile} was written under the filters ${JSON.stringify(d.filters)}, not ${JSON.stringify(filtersOut(filters))}`);
   const s = await drain(f, filters);
-  requireUsable('the stream', s);
+  requireUsable('the stream', s, filters);
   const seededEqual = s.seeded.lines === d.seeded.lines && s.seeded.sha256 === d.seeded.sha256;
   const unseededEqual = s.unseeded.keyCountsSha256 === d.unseeded.keyCountsSha256;
   return {
@@ -270,7 +281,7 @@ export async function selfTest(arg) {
 }
 
 function parseCli(argv) {
-  const o = { positional: [], wallets: null, maxRepetition: null, digest: null, digestOut: null, selfTest: null };
+  const o = { positional: [], wallets: null, maxRepetition: null, methods: null, digest: null, digestOut: null, selfTest: null };
   const value = (i, flag) => {
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('--')) throw new Unusable(`${flag} needs a value`);
@@ -282,6 +293,10 @@ function parseCli(argv) {
       const w = value(i++, a).split(',').filter(Boolean);
       if (!w.length) throw new Unusable('--wallets takes a comma-separated list of wallets');
       o.wallets = w;
+    } else if (a === '--methods') {
+      const m = value(i++, a).split(',').filter(Boolean);
+      if (!m.length) throw new Unusable('--methods takes a comma-separated list of methods');
+      o.methods = m;
     } else if (a === '--max-repetition') {
       const v = value(i++, a);
       if (!/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))) throw new Unusable(`--max-repetition takes a positive whole number, not ${v}`);
@@ -295,11 +310,11 @@ function parseCli(argv) {
   return o;
 }
 
-const USAGE = 'usage: compare-records.mjs <reference> <candidate> [--wallets a,b] [--max-repetition n] [--digest-out file] | <stream> --digest <file> | <stream> --digest-out <file> | --self-test <stream>';
+const USAGE = 'usage: compare-records.mjs <reference> <candidate> [--wallets a,b] [--max-repetition n] [--methods a,b] [--digest-out file] | <stream> --digest <file> | <stream> --digest-out <file> | --self-test <stream>';
 
 export async function main(argv) {
   const o = parseCli(argv);
-  const filters = { wallets: o.wallets, maxRepetition: o.maxRepetition };
+  const filters = { wallets: o.wallets, maxRepetition: o.maxRepetition, methods: o.methods };
   let out;
   if (o.selfTest) {
     if (o.positional.length || o.digest || o.digestOut) throw new Unusable(USAGE);
@@ -315,7 +330,7 @@ export async function main(argv) {
     delete out._summaries;
   } else if (o.positional.length === 1 && o.digestOut) {
     const s = await drain(resolveInput(o.positional[0]), filters);
-    requireUsable('the stream', s);
+    requireUsable('the stream', s, filters);
     writeFileSync(resolve(o.digestOut), `${JSON.stringify(digestOf(s, filters), null, 2)}\n`);
     out = { stream: o.positional[0], filters: filtersOut(filters), digestWritten: resolve(o.digestOut), ...s, result: 'digest-written' };
     return { out, code: 0 };

@@ -120,6 +120,9 @@ export const COMMAND_OPTIONS = Object.freeze({
     repeat: ['wallet', 'set']
   },
   analyze: { flags: [], values: ['network', 'study', 'split', 'analysisFreezeTx', 'drop', 'workers', 'out', 'resamples', 'sizingSamples', 'sizingResamples'], repeat: [] },
+  'rule-sweep': { flags: [], values: ['treatment', 'treatmentPins', 'combination', 'plan', 'shapes', 'collateralRule', 'runId', 'studyStage', 'analysisFreezeTx', 'workers', 'memoryBudget', 'maxJobs', 'machine'], repeat: ['history'] },
+  'rule-sweep-analyze': { flags: [], values: ['network', 'study', 'studyRoot', 'split', 'analysisFreezeTx', 'sweepRoot', 'sweepPrefix', 'reference', 'choice', 'workers', 'resamples', 'out'], repeat: [] },
+  'rule-sweep-choose': { flags: [], values: ['results', 'out'], repeat: [] },
   'live-fire': {
     flags: ['keepForDebug', 'cleanup'],
     values: unique(LIVE_FIRE_RUN_OPTIONS, LIVE_FIRE_CLEANUP_OPTIONS).filter((k) => !['keepForDebug', 'cleanup'].includes(k)),
@@ -133,7 +136,7 @@ const FROM_STUDY = ['random', 'pilot', 'all'];
 const CLOSED = Object.freeze({
   fromStudy: { '*': FROM_STUDY },
   bytes: { '*': BYTES },
-  plan: { replay: ['recent', 'peak'], 'plan-shards': ['recent', 'peak'], study: ['synthetic', 'preprod', 'corpus'] },
+  plan: { replay: ['recent', 'peak'], 'plan-shards': ['recent', 'peak'], 'rule-sweep': ['recent', 'peak'], study: ['synthetic', 'preprod', 'corpus'] },
   collateralRule: { '*': ['ledger', 'practice'] },
   split: { '*': ['exploration', 'confirmation'] }
 });
